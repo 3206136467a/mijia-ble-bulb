@@ -109,7 +109,11 @@ public class CloudAuth {
         headers.put("Content-Type", "application/x-www-form-urlencoded");
         String resp = httpPostForm(authUrl, form, headers);
         JSONObject j = stripPrefixJson(resp);
-        dlog("pw auth resp: " + j.toString().substring(0, Math.min(300, j.toString().length())));
+        dlog("pw auth response fields: result=" + j.optString("result", "")
+                + " code=" + j.optInt("code", -1)
+                + " location=" + (j.optString("location", "").isEmpty() ? "none" : "present")
+                + " notificationUrl=" + (j.optString("notificationUrl", "").isEmpty() ? "none" : "present")
+                + " captchaUrl=" + (j.optString("captchaUrl", "").isEmpty() ? "none" : "present"));
         String result = j.optString("result", "");
         if (!"ok".equals(result)) {
             int code = j.optInt("code", -1);
@@ -117,9 +121,9 @@ public class CloudAuth {
             String captcha = j.optString("captchaUrl", "");
             String verify = j.optString("notificationUrl", "");
             String hint = desc.isEmpty() ? ("code=" + code) : desc;
-            if (!captcha.isEmpty()) hint += " | captchaUrl=" + captcha;
-            if (!verify.isEmpty()) hint += " | notificationUrl=" + verify;
-            throw new Exception("登录失败：" + hint + " | raw=" + j.toString().substring(0, Math.min(200, j.toString().length())));
+            if (!captcha.isEmpty()) hint += " | 需要图形验证码";
+            if (!verify.isEmpty()) hint += " | 需要二次验证";
+            throw new Exception("登录失败：" + hint);
         }
         String location = j.optString("location", "");
         Session s = new Session();
@@ -630,5 +634,4 @@ public class CloudAuth {
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 }
-
 

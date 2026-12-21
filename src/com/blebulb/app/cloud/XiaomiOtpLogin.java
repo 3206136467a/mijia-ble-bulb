@@ -11,6 +11,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -38,15 +39,44 @@ public class XiaomiOtpLogin {
 
     private static final String ACCOUNT = "https://account.xiaomi.com";
     private static final String SID = "xiaomiio";
-    private static final String UA = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+    // 小米身份验证接口会把请求端设备纳入风控判断；使用稳定的随机设备 ID，
+    // 不要每次请求更换，也不要把真实硬件标识写入日志。
+    private static final String UA = "APP/com.xiaomi.smarthome APPV/11.10.703 Android/14 MiHome/11.10.703 Region/CN L/zh_CN";
     private static final String CALLBACK = "https://sts.api.io.mi.com/sts";
 
     private LogSink log;
 
     // ---- cookie jar ----
     private final Map<String, String> cookies = new LinkedHashMap<>();
+    private String deviceId = createDeviceId();
+    // 同一轮二次验证必须复用同一个 identity_session；重新打开 authStart
+    // 会让已经发送的验证码落到另一会话，随后校验必然失败。
+    private String activeNotificationUrl = "";
+    private String activeFinalUrl = "";
+    private String activeContext = "";
+    // 同一轮 OTP 挑战只初始化一次 identity/list。重复请求会在部分账号上
+    // 轮换 identity_session，使已经发送的验证码与后续校验不再属于同一会话。
+    private final java.util.Set<String> warmedIdentitySessions = new java.util.HashSet<String>();
 
     public void setLog(LogSink l) { this.log = l; }
+
+    public static String createDeviceId() {
+        final char[] hex = "0123456789ABCDEF".toCharArray();
+        byte[] b = new byte[8];
+        new SecureRandom().nextBytes(b);
+        StringBuilder s = new StringBuilder(16);
+        for (byte v : b) {
+            int n = v & 0xFF;
+            s.append(hex[n >>> 4]).append(hex[n & 0x0F]);
+        }
+        return s.toString();
+    }
+
+    public void setDeviceId(String id) {
+        if (id != null && id.matches("[0-9A-Fa-f]{16}")) {
+            deviceId = id.toUpperCase(java.util.Locale.US);
+        }
+    }
 
     private void dlog(String s) {
         LogSink l = log;
@@ -75,6 +105,9 @@ public class XiaomiOtpLogin {
         public String captchaUrl;
         public String captchaIck;
         public String maskedPhone;
+        public boolean contextPresent;
+        public boolean identitySessionPresent;
+        public boolean ickPresent;
         public int code = -1;
         public String desc;
         public String raw;
@@ -86,6 +119,14 @@ public class XiaomiOtpLogin {
 
     public PasswordResult loginWithPassword(String user, String password) throws Exception {
         PasswordResult res = new PasswordResult();
+        cookies.clear();
+        cookies.put("deviceId", deviceId);
+        cookies.put("sdkVersion", "3.9");
+        activeNotificationUrl = "";
+        activeFinalUrl = "";
+        activeContext = "";
+        warmedIdentitySessions.clear();
+        dlog("otp.login deviceId=present");
         // step 1: _sign
         Map<String, String> h1 = new LinkedHashMap<>();
         String s1 = get(ACCOUNT + "/pass/serviceLogin?sid=" + SID + "&_json=true", h1);
@@ -114,17 +155,19 @@ public class XiaomiOtpLogin {
         res.location = j.optString("location", "");
         res.captchaUrl = j.optString("captchaUrl", "");
         res.notificationUrl = j.optString("notificationUrl", "");
+        res.captchaUrl = absoluteUrl(ACCOUNT + "/pass/serviceLoginAuth2", res.captchaUrl);
+        res.notificationUrl = absoluteUrl(ACCOUNT + "/pass/serviceLoginAuth2", res.notificationUrl);
         String result = j.optString("result", "");
         dlog("otp.step2 result=" + result + " code=" + j.optInt("code", -1)
                 + " notificationUrl=" + (res.notificationUrl.isEmpty() ? "none" : "yes")
                 + " captchaUrl=" + (res.captchaUrl.isEmpty() ? "none" : "yes")
                 + " location=" + (res.location.isEmpty() ? "none" : "yes")
                 + " ssecurity=" + (res.ssecurity.isEmpty() ? "none" : "yes")
-                + " raw=" + body.substring(0, Math.min(400, body.length())));
+                + " rawLen=" + body.length());
 
         if ("ok".equals(result) || (res.ssecurity.length() > 0 && res.location.length() > 0)) {
             if (res.location.isEmpty()) {
-                res.desc = "登录成功但 location 为空（响应: " + body.substring(0, Math.min(300, body.length())) + "）";
+                res.desc = "登录成功但 location 为空（响应长度 " + body.length() + "）";
                 return res;
             }
             CloudAuth.Session s = exchangeLocation(res.location);
@@ -146,17 +189,31 @@ public class XiaomiOtpLogin {
 
     public SendResult sendSmsCode(String notificationUrl, String captchaCode, int retryCount) throws Exception {
         SendResult r = new SendResult();
-        // 3) authStart 跟随重定向（拿到 identity_session cookie、context）
-        String finalUrl = followRedirects(notificationUrl, 8);
-        dlog("otp.authStart final=" + safe(finalUrl));
-        String context = queryParam(finalUrl, "context");
+        String finalUrl = ensureIdentitySession(notificationUrl);
+        String context = activeContext;
+        r.contextPresent = !context.isEmpty();
+        r.identitySessionPresent = cookies.containsKey("identity_session");
+        r.ickPresent = cookies.containsKey("ick");
+        dlog("otp.authStart final=" + safeUrl(finalUrl) + " cookies=" + cookies.keySet()
+                + " context=" + (context.isEmpty() ? "missing" : "present"));
 
         // 4) /identity/list
-        String listUrl = ACCOUNT + "/identity/list?sid=" + SID + "&context=" + enc(context)
-                + "&_locale=zh_CN&_json=true";
-        String listBody = get(listUrl, singletonHeaders("Referer", finalUrl));
-        JSONObject listObj = parseJson(listBody);
-        dlog("otp.identity.list options=" + listObj.optJSONArray("options") + " code=" + listObj.optInt("code", -1));
+        if (!warmedIdentitySessions.contains(context)) {
+            String listUrl = ACCOUNT + "/identity/list?sid=" + SID + "&context=" + enc(context)
+                    + "&supportedMask=0&_locale=zh_CN&_json=true";
+            try {
+                String listBody = get(listUrl, singletonHeaders("Referer", finalUrl));
+                JSONObject listObj = parseJson(listBody);
+                dlog("otp.identity.list options=" + listObj.optJSONArray("options") + " code=" + listObj.optInt("code", -1));
+                // identity_session 已由 authStart 建立；列表成功后锁定本轮会话。
+                warmedIdentitySessions.add(context);
+            } catch (Exception e) {
+                // 即使列表接口短暂失败，也不要重复请求而轮换 OTP 会话。
+                dlog("otp.identity.list unavailable; keep current session");
+            }
+        } else {
+            dlog("otp.identity.list reused context=yes");
+        }
 
         // 5) 探测 verifyPhone
         String probeUrl = ACCOUNT + "/identity/auth/verifyPhone?_flag=4&_json=true" + (context.isEmpty() ? "" : "&sid=" + SID + "&context=" + enc(context));
@@ -167,10 +224,14 @@ public class XiaomiOtpLogin {
 
         // 6) sendPhoneTicket
         Map<String, String> form = new LinkedHashMap<>();
+        // 新版 identity 接口要求把验证通道同时放在表单里；只放在
+        // verifyPhone 的 URL 上时，部分账号会返回 70022 而不下发短信。
         form.put("_flag", "4");
         form.put("retry", String.valueOf(retryCount));
         form.put("icode", captchaCode == null ? "" : captchaCode);
         form.put("_json", "true");
+        String ick = cookies.get("ick");
+        if (ick != null && !ick.isEmpty()) form.put("ick", ick);
 
         Map<String, String> h = new LinkedHashMap<>();
         h.put("X-Requested-With", "XMLHttpRequest");
@@ -189,10 +250,31 @@ public class XiaomiOtpLogin {
         }
         if (r.code == 87001) {
             r.needsCaptcha = true;
-            r.captchaUrl = sj.optString("captchaUrl", "");
-            dlog("otp.sendPhoneTicket needs captcha url=" + safe(r.captchaUrl));
+            r.captchaUrl = absoluteUrl(finalUrl, sj.optString("captchaUrl", ""));
+            dlog("otp.sendPhoneTicket needs captcha url=" + safeUrl(r.captchaUrl));
         }
         return r;
+    }
+
+    /** 建立并缓存本轮 identity_session，重复点击发送/校验时不得重新 authStart。 */
+    private String ensureIdentitySession(String notificationUrl) throws Exception {
+        if (notificationUrl == null || notificationUrl.isEmpty()) {
+            throw new Exception("小米身份验证地址为空");
+        }
+        if (notificationUrl.equals(activeNotificationUrl) && !activeFinalUrl.isEmpty()) {
+            return activeFinalUrl;
+        }
+        String finalUrl = followRedirects(notificationUrl, 8);
+        activeNotificationUrl = notificationUrl;
+        activeFinalUrl = finalUrl;
+        activeContext = queryParam(finalUrl, "context");
+        if (activeContext.isEmpty()) {
+            activeContext = queryParam(notificationUrl, "context");
+        }
+        if (activeContext.isEmpty()) {
+            throw new Exception("小米身份验证会话缺少 context");
+        }
+        return finalUrl;
     }
 
     /** 获取图形验证码图片（返回原始字节） */
@@ -201,6 +283,11 @@ public class XiaomiOtpLogin {
         try {
             int code = c.getResponseCode();
             captureCookies(c);
+            String captchaIck = c.getHeaderField("ick");
+            if (captchaIck != null && !captchaIck.isEmpty()) {
+                cookies.put("ick", captchaIck);
+                dlog("otp.captcha ick=present");
+            }
             if (code != 200) return null;
             return readBytes(c.getInputStream());
         } finally {
@@ -213,19 +300,24 @@ public class XiaomiOtpLogin {
     // ------------------------------------------------------------------
 
     public CloudAuth.Session verifySmsCode(String notificationUrl, String code) throws Exception {
-        String finalUrl = followRedirects(notificationUrl, 8);
-        String context = queryParam(finalUrl, "context");
+        String finalUrl = ensureIdentitySession(notificationUrl);
+        String context = activeContext;
 
         Map<String, String> form = new LinkedHashMap<>();
         form.put("_flag", "4");
         form.put("ticket", code.trim());
-        form.put("trust", "true");
+        // trust=true 会被部分账号的二次验证策略拒绝；官方客户端首次提交
+        // 验证码使用 false，验证通过后再由 serviceLogin 完成会话升级。
+        form.put("trust", "false");
         form.put("_json", "true");
+        String ick = cookies.get("ick");
+        if (ick != null && !ick.isEmpty()) form.put("ick", ick);
 
         Map<String, String> h = new LinkedHashMap<>();
         h.put("X-Requested-With", "XMLHttpRequest");
         String vUrl = ACCOUNT + "/identity/auth/verifyPhone?_dc=" + System.currentTimeMillis()
-                + (context.isEmpty() ? "" : "&_flag=4&_json=true&sid=" + SID + "&context=" + enc(context) + "&mask=0&_locale=zh_CN");
+                + "&_flag=4&_json=true&sid=" + SID + "&context=" + enc(context)
+                + "&mask=0&_locale=zh_CN";
         String vBody = post(vUrl, form, h, finalUrl);
         JSONObject v = parseJson(vBody);
         int vc = v.optInt("code", -1);
@@ -234,7 +326,7 @@ public class XiaomiOtpLogin {
             throw new Exception("验证码校验失败 code=" + vc + " " + v.optString("desc", v.optString("description", "")));
         }
         String location = v.optString("location", "");
-        dlog("otp.verifyPhone location=" + safe(location));
+        dlog("otp.verifyPhone location=" + (location.isEmpty() ? "missing" : "present"));
         if (location.isEmpty()) {
             throw new Exception("验证码通过但未返回 location");
         }
@@ -274,7 +366,7 @@ public class XiaomiOtpLogin {
                 String stHead = c.getHeaderField(SID + "_serviceToken");
                 if (stHead == null || stHead.isEmpty()) stHead = c.getHeaderField("serviceToken");
                 if (stHead != null && !stHead.isEmpty()) cookies.put("serviceToken", stHead);
-                dlog("otp.follow[" + hop + "] " + code + " url=" + safe(cur) + " loc=" + (loc == null ? "-" : safe(loc))
+                    dlog("otp.follow[" + hop + "] " + code + " host=" + safeHost(cur) + " loc=" + (loc == null ? "-" : "present")
                         + " pragma=" + (pragma != null && !pragma.isEmpty() ? "yes" : "-")
                         + " stHead=" + (stHead != null && !stHead.isEmpty() ? "yes" : "-"));
                 byte[] body = null;
@@ -303,7 +395,7 @@ public class XiaomiOtpLogin {
                     String next = resolve(cur, loc);
                     cur = next;
                     // 一旦跳到 sts.api.io.mi.com，就停止提前返回 —— 必须由 STS 换出真正的 serviceToken
-                    if (!next.contains("sts.api.io.mi.com") && !next.contains("sts.")) {
+                    if (!"sts.api.io.mi.com".equalsIgnoreCase(safeHost(next))) {
                         if (st != null && !st.isEmpty() && ssecurity != null && !ssecurity.isEmpty()) {
                             CloudAuth.Session s = new CloudAuth.Session();
                             s.serviceToken = st; s.ssecurity = ssecurity; s.userId = userId; s.cUserId = cUserId;
@@ -313,7 +405,7 @@ public class XiaomiOtpLogin {
                     continue;
                 }
                 // 200: 看响应头有没有 serviceToken set-cookie（captureCookies 已处理）
-                if (!cur.contains("sts.api.io.mi.com") && !cur.contains("sts.")) {
+                if (!"sts.api.io.mi.com".equalsIgnoreCase(safeHost(cur))) {
                     if (st != null && !st.isEmpty() && ssecurity != null && !ssecurity.isEmpty()) {
                         CloudAuth.Session s = new CloudAuth.Session();
                         s.serviceToken = st; s.ssecurity = ssecurity; s.userId = userId; s.cUserId = cUserId;
@@ -322,8 +414,7 @@ public class XiaomiOtpLogin {
                 }
                 if (body != null) {
                     String text = new String(body, StandardCharsets.UTF_8);
-                    String head = text.length() > 160 ? text.substring(0, 160) : text;
-                    dlog("otp.follow body(" + text.length() + "): " + head.replace('\n', ' '));
+                    dlog("otp.follow bodyLen=" + text.length() + " tips=" + text.contains("Xiaomi Account - Tips"));
                     // 200 HTML "Xiaomi Account - Tips"：再请求一次同一 URL
                     if (!tipsRetried && text.contains("Xiaomi Account - Tips")) {
                         tipsRetried = true;
@@ -335,7 +426,8 @@ public class XiaomiOtpLogin {
                         String skip = queryParam(cur, "skipUrl");
                         String confirm = queryParam(cur, "confirmUrl");
                         String next = !skip.isEmpty() ? skip : confirm;
-                        dlog("otp.follow confirm-phone page skipUrl=" + safe(skip) + " confirmUrl=" + safe(confirm));
+                        dlog("otp.follow confirm-phone page skipUrl=" + (!skip.isEmpty() ? "present" : "missing")
+                                + " confirmUrl=" + (!confirm.isEmpty() ? "present" : "missing"));
                         if (!next.isEmpty()) {
                             cur = resolve(cur, next);
                             continue;
@@ -349,7 +441,7 @@ public class XiaomiOtpLogin {
                         if (m.find()) {
                             String next = m.group();
                             if (!next.equals(cur) && hop < 13) {
-                                dlog("otp.follow body STS url -> " + safe(next));
+                                dlog("otp.follow body STS url -> " + safeUrl(next));
                                 cur = next;
                                 continue;
                             }
@@ -359,8 +451,7 @@ public class XiaomiOtpLogin {
                         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"ssecurity\"\\s*:\\s*\"([^\"]+)\"").matcher(text);
                         if (m.find()) ssecurity = m.group(1);
                     }
-                    String slice = text.length() > 400 ? text.substring(0, 400) : text;
-                    if (ssecurity.isEmpty()) dlog("otp.follow no ssecurity; body=" + slice.replace('\n', ' '));
+                    if (ssecurity.isEmpty()) dlog("otp.follow no ssecurity; bodyLen=" + text.length());
                 }
                 // 没有更多跳转就结束
                 break;
@@ -404,6 +495,9 @@ public class XiaomiOtpLogin {
     // ------------------------------------------------------------------
 
     private HttpURLConnection open(String url) throws Exception {
+        if (!isAllowedXiaomiHost(url)) {
+            throw new Exception("拒绝访问非小米认证地址");
+        }
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(15000);
@@ -507,7 +601,13 @@ public class XiaomiOtpLogin {
 
     private String cookieHeader(String url) {
         if (cookies.isEmpty()) return "";
-        boolean isSts = url != null && url.contains("sts.api.io.mi.com");
+        String host = safeHost(url).toLowerCase(java.util.Locale.US);
+        boolean xiaomiHost = host.equals("xiaomi.com") || host.endsWith(".xiaomi.com")
+                || host.equals("mi.com") || host.endsWith(".mi.com");
+        if (!xiaomiHost) {
+            return "";
+        }
+        boolean isSts = host.equals("sts.api.io.mi.com");
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, String> e : cookies.entrySet()) {
             // STS 换 token 时只带 deviceId，避免 account 域的 cookie 冒充 serviceToken
@@ -576,9 +676,32 @@ public class XiaomiOtpLogin {
         try { return new URL(url).getHost(); } catch (Exception e) { return url; }
     }
 
+    private static boolean isAllowedXiaomiHost(String url) {
+        String host = safeHost(url).toLowerCase(java.util.Locale.US);
+        return host.equals("xiaomi.com") || host.endsWith(".xiaomi.com")
+                || host.equals("mi.com") || host.endsWith(".mi.com");
+    }
+
+    private static String absoluteUrl(String base, String value) {
+        if (value == null || value.isEmpty()) return "";
+        try { return new URI(base).resolve(value).toString(); }
+        catch (Exception e) { return value; }
+    }
+
     private static String safe(String s) {
         if (s == null) return "";
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
+    }
+
+    /** 仅保留协议、主机和路径，日志中不写入 context/ticket 等查询参数。 */
+    private static String safeUrl(String s) {
+        if (s == null || s.isEmpty()) return "";
+        try {
+            URL u = new URL(s);
+            return u.getProtocol() + "://" + u.getHost() + u.getPath();
+        } catch (Exception e) {
+            return safe(s);
+        }
     }
 
     private static byte[] readBytes(InputStream is) throws Exception {
@@ -590,4 +713,3 @@ public class XiaomiOtpLogin {
         return bos.toByteArray();
     }
 }
-

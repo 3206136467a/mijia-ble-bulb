@@ -59,11 +59,11 @@ import com.blebulb.app.ui.MiIconView;
 import com.blebulb.app.ui.PresetCircleView;
 import com.blebulb.app.ui.SceneCardView;
 import com.blebulb.app.update.AppUpdater;
-import com.blebulb.app.update.UpdateInstallReceiver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -94,6 +94,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     private static final int REQ_PERM = 1001;
     private static final int REQ_INSTALL_PERM = 1002;
+    private static final int REQ_IMPORT_LTMK = 1003;
     private static final String PREF = "blebulb_session";
     private static final long CONNECT_TIMEOUT_MS = 18000L;
 
@@ -232,6 +233,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private int selectedDst = 0;
     private String selectedModel = "";
     private String currentLtmk = "";
+    private String directBleMac = "";
+    private boolean localKeyMode = false;
+    private String selectedCloudMac = "";
 
     private final List<String> cloudLabels = new ArrayList<String>();
     private final List<Integer> cloudAddrs = new ArrayList<Integer>();
@@ -307,6 +311,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private int otpSendCount = 0;
     private boolean loggingIn = false;
     private int loginSeq = 0;
+    private long otpNextSendAt = 0L;
+    private boolean otpSendInFlight = false;
 
     // 通信调试日志（保存在内存中，从「设置 -> 通信日志」查看，绝不输出密钥原文）
     private final StringBuilder traceBuf = new StringBuilder();
@@ -354,6 +360,12 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         setContentView(R.layout.activity_main);
 
         otpLogin = new XiaomiOtpLogin();
+        String savedOtpDeviceId = prefs().getString("otpDeviceId", "");
+        if (savedOtpDeviceId.isEmpty()) {
+            savedOtpDeviceId = XiaomiOtpLogin.createDeviceId();
+            prefs().edit().putString("otpDeviceId", savedOtpDeviceId).apply();
+        }
+        otpLogin.setDeviceId(savedOtpDeviceId);
         otpLogin.setLog(new XiaomiOtpLogin.LogSink() {
             @Override
             public void log(String s) {
@@ -376,8 +388,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         applyStatusBarInsets();
         loadMyModes();
         buildSceneCards();
-        setupUpdateReceiverCallback();
-
         boolean restored = loadState();
         if (restored) {
             trace("restored saved session, devices=" + cloudLabels.size());
@@ -431,6 +441,12 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT_LTMK) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                importLocalLtmk(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_INSTALL_PERM && pendingInstallPermApkFile != null) {
             if (AppUpdater.canRequestPackageInstalls(this)) {
                 File apk = pendingInstallPermApkFile;
@@ -455,7 +471,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         if (updateDownloadCancel != null) {
             updateDownloadCancel.set(true);
         }
-        UpdateInstallReceiver.setCallback(null);
         if (ble != null) {
             ble.stopScan();
             ble.disconnect();
@@ -1460,6 +1475,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             tvSetAccount.setText("已登录 UID " + session.userId + " · " + cloudLabels.size() + " 台设备");
         } else if (session != null) {
             tvSetAccount.setText("已登录 UID " + session.userId + "（等待密钥）");
+        } else if (localKeyMode && meshKeysReady) {
+            tvSetAccount.setText("本地密钥模式（无需账号登录）");
         } else {
             tvSetAccount.setText("未登录，点击登录小米账号");
         }
@@ -1819,6 +1836,18 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         dlgEtPass = makeDarkEditText("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(dlgEtPass, marginBottomLp(12));
 
+        TextView btnImportKey = makeGrayPillButton("已有密钥？从 JSON 文件导入（免账号登录）");
+        btnImportKey.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/json");
+                startActivityForResult(intent, REQ_IMPORT_LTMK);
+            }
+        });
+        root.addView(btnImportKey, marginBottomLp(10));
+
         TextView btnPw = makeAmberPillButton("账号密码登录");
         btnPw.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1965,6 +1994,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 BleBulbManager.DeviceInfo it = scanAdapter.getItem(position);
                 if (it == null) return;
                 ble.stopScan();
+                if (localKeyMode && it.address != null) {
+                    directBleMac = it.address;
+                    prefs().edit().putString("directBleMac", directBleMac).apply();
+                }
                 dlg.dismiss();
                 pageSettings.setVisibility(View.GONE);
                 connectMac(it.address);
@@ -2092,72 +2125,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     // ------------------------------------------------------------------
     // GitHub Releases 自动更新（检查 / 流式下载 / SHA-256 校验 / 原生安装）
     // ------------------------------------------------------------------
-
-    private void setupUpdateReceiverCallback() {
-        UpdateInstallReceiver.setCallback(new UpdateInstallReceiver.Callback() {
-            @Override
-            public void onInstallUserAction(Intent confirmIntent) {
-                if (isFinishing() || isDestroyed()) return;
-                try {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-                    if (updateDialog != null && updateDialog.isShowing()) {
-                        updateDialog.dismiss();
-                    }
-                    startActivity(confirmIntent);
-                } catch (Exception e) {
-                    trace("start install confirm failed: " + e);
-                    String message = "无法打开系统安装确认界面：" + e.getMessage();
-                    if (updateDialogStatusView != null) {
-                        updateDialogStatusView.setVisibility(View.VISIBLE);
-                        updateDialogStatusView.setText(message);
-                    }
-                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                    openInstallConfirmationFallback();
-                }
-            }
-
-            @Override
-            public void onInstallStatus(int status, String message) {
-                trace("update install status=" + status + " msg=" + message);
-                if (updateDialogStatusView != null) {
-                    updateDialogStatusView.setVisibility(View.VISIBLE);
-                    updateDialogStatusView.setText(message);
-                }
-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                    return;
-                }
-                if (status == PackageInstaller.STATUS_SUCCESS) {
-                    Toast.makeText(MainActivity.this, "更新安装成功", Toast.LENGTH_SHORT).show();
-                    if (updateDialog != null && updateDialog.isShowing()) {
-                        updateDialog.dismiss();
-                    }
-                } else {
-                    if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                    if (updateDialogPrimaryBtn != null) {
-                        updateDialogPrimaryBtn.setEnabled(true);
-                        updateDialogPrimaryBtn.setAlpha(1f);
-                        updateDialogPrimaryBtn.setText("重试安装");
-                    }
-                }
-            }
-        });
-    }
-
-    private void openInstallConfirmationFallback() {
-        if (lastDownloadedApkFile == null || !lastDownloadedApkFile.isFile()) return;
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(Uri.fromFile(lastDownloadedApkFile),
-                    "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(intent);
-        } catch (Exception e) {
-            trace("open APK install fallback failed: " + e);
-        }
-    }
 
     private void checkForUpdates(final boolean manual) {
         if (updateChecking) {
@@ -2840,6 +2807,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         }
         String mac = selectedDeviceMac();
         if (mac.isEmpty()) {
+            if (localKeyMode) {
+                Toast.makeText(this, "请扫描并选择灯泡蓝牙设备", Toast.LENGTH_SHORT).show();
+                showBleScanDialog();
+                return;
+            }
             connState = CONN_DISCONNECTED;
             renderMainUi(false);
             renderSettingsUi();
@@ -3247,6 +3219,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     // ------------------------------------------------------------------
 
     private String selectedDeviceMac() {
+        if (localKeyMode && directBleMac != null && !directBleMac.isEmpty()) {
+            return directBleMac;
+        }
+        if (selectedCloudMac != null && selectedCloudMac.length() == 17) return selectedCloudMac;
         if (selectedIndex >= 0 && selectedIndex < cloudDetails.size()) {
             try {
                 JSONObject dump = new JSONObject(cloudDetails.get(selectedIndex));
@@ -3266,6 +3242,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 JSONObject dump = new JSONObject(cloudDetails.get(selectedIndex));
                 JSONObject dev = dump.optJSONObject("device");
                 if (dev == null) dev = dump;
+                selectedCloudMac = dev.optString("mac", "").trim();
                 return dev.optString("did", "");
             } catch (Exception ignore) {
             }
@@ -3345,6 +3322,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                     if (!r.notificationUrl.isEmpty()) {
                         otpNotificationUrl = r.notificationUrl;
                         otpSendCount = 0;
+                        otpNextSendAt = 0L;
                         trace("pw login requires SMS OTP");
                         runOnUiThread(new Runnable() {
                             @Override
@@ -3372,28 +3350,145 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             Toast.makeText(this, "请先输入账号密码触发验证", Toast.LENGTH_SHORT).show();
             return;
         }
+        long now = System.currentTimeMillis();
+        if (otpSendInFlight) {
+            Toast.makeText(this, "正在发送，请勿重复点击", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (now < otpNextSendAt) {
+            long sec = (otpNextSendAt - now + 999L) / 1000L;
+            setLoginDialogStatus("短信发送冷却中，请 " + sec + " 秒后重试");
+            return;
+        }
         final int mySeq = loginSeq;
         final int retry = otpSendCount;
+        otpSendInFlight = true;
         setLoginDialogStatus("正在发送短信验证码…");
         io.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     XiaomiOtpLogin.SendResult r = otpLogin.sendSmsCode(otpNotificationUrl, "", retry);
-                    if (mySeq != loginSeq) return;
-                    if (r.ok) {
-                        otpSendCount++;
-                        setLoginDialogStatus("验证码已发送" + (r.maskedPhone.isEmpty() ? "" : "至 " + r.maskedPhone) + "，请查收");
-                    } else if (r.code == 20024) {
-                        setLoginDialogStatus("短信发送过于频繁，请 1 分钟后重试");
-                    } else {
-                        setLoginDialogStatus("发送失败 code=" + r.code + " " + r.desc);
-                    }
+                    otpSendInFlight = false;
+                    handleOtpSendResult(r, mySeq, retry);
                 } catch (Exception e) {
+                    otpSendInFlight = false;
                     setLoginDialogStatus("发送短信异常：" + e.getMessage());
                 }
             }
         });
+    }
+
+    private void handleOtpSendResult(final XiaomiOtpLogin.SendResult r, final int mySeq, final int retry) {
+        if (mySeq != loginSeq) return;
+        if (r.ok) {
+            otpSendCount++;
+            otpNextSendAt = System.currentTimeMillis() + 60000L;
+            setLoginDialogStatus("验证码已发送" + (r.maskedPhone.isEmpty() ? "" : "至 " + r.maskedPhone) + "，请查收");
+        } else if (r.code == 20024) {
+            otpNextSendAt = System.currentTimeMillis() + 60000L;
+            setLoginDialogStatus("短信发送过于频繁，请 1 分钟后重试");
+        } else if (r.code == 70022) {
+            otpNextSendAt = System.currentTimeMillis() + 120000L;
+            setLoginDialogStatus("短信暂未下发（70022）；会话 "
+                    + (r.contextPresent ? "context正常" : "缺少context") + "、"
+                    + (r.identitySessionPresent ? "identity_session正常" : "缺少identity_session") + "、"
+                    + (r.ickPresent ? "ick正常" : "无ick")
+                    + "。2分钟后可重试，持续失败请扫码登录");
+        } else if (r.needsCaptcha) {
+            setLoginDialogStatus("需要图形验证码（" + r.code + "）；会话 "
+                    + (r.contextPresent ? "context正常" : "缺少context") + "、"
+                    + (r.identitySessionPresent ? "identity_session正常" : "缺少identity_session") + "、"
+                    + (r.ickPresent ? "ick正常" : "无ick") + "；正在加载图片…");
+            requestOtpCaptcha(mySeq, retry, r.captchaUrl);
+        } else {
+            setLoginDialogStatus("发送失败 code=" + r.code + " " + r.desc);
+        }
+    }
+
+    private void requestOtpCaptcha(final int mySeq, final int retry, final String captchaUrl) {
+        if (captchaUrl == null || captchaUrl.isEmpty()) {
+            setLoginDialogStatus("服务器要求图形验证码，但没有返回图片地址，请稍后重试");
+            return;
+        }
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    byte[] bytes = otpLogin.fetchCaptcha(new URL(captchaUrl));
+                    if (bytes == null || bytes.length == 0 || mySeq != loginSeq) {
+                        setLoginDialogStatus("图形验证码加载失败，请稍后重试");
+                        return;
+                    }
+                    final Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (image == null || mySeq != loginSeq) {
+                        setLoginDialogStatus("图形验证码解析失败，请稍后重试");
+                        return;
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showOtpCaptchaDialog(mySeq, retry, image);
+                        }
+                    });
+                } catch (Exception e) {
+                    setLoginDialogStatus("图形验证码加载异常：" + e.getMessage());
+                }
+            }
+        });
+    }
+
+    private void showOtpCaptchaDialog(final int mySeq, final int retry, Bitmap image) {
+        if (mySeq != loginSeq || isFinishing()) return;
+        LinearLayout root = createDarkSheetContainer();
+        root.addView(makeDialogTitle("图形验证码"));
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(image);
+        iv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        iv.setBackgroundColor(0xFFFFFFFF);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
+        ivLp.bottomMargin = dp(10);
+        root.addView(iv, ivLp);
+        final EditText input = makeDarkEditText("请输入图片中的验证码", InputType.TYPE_CLASS_TEXT);
+        root.addView(input, marginBottomLp(4));
+        final AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("图形验证码")
+                .setView(root)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("发送短信", null)
+                .create();
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface dialog) {
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        final String captcha = input.getText().toString().trim();
+                        if (captcha.isEmpty()) {
+                            input.setError("请输入验证码");
+                            return;
+                        }
+                        dlg.dismiss();
+                        otpSendInFlight = true;
+                        setLoginDialogStatus("正在提交图形验证码并发送短信…");
+                        io.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    XiaomiOtpLogin.SendResult r = otpLogin.sendSmsCode(otpNotificationUrl, captcha, retry);
+                                    otpSendInFlight = false;
+                                    handleOtpSendResult(r, mySeq, retry);
+                                } catch (Exception e) {
+                                    otpSendInFlight = false;
+                                    setLoginDialogStatus("图形验证码提交异常：" + e.getMessage());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        dlg.show();
     }
 
     private void otpVerify() {
@@ -3615,9 +3710,80 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         selectedDst = cloudAddrs.get(index);
         selectedModel = index < cloudLabels.size() ? cloudLabels.get(index) : "";
         currentLtmk = index < cloudLtmks.size() ? cloudLtmks.get(index) : "";
+        // 本地密钥列表只包含一个合成设备；选中真正的云端设备时，
+        // 必须退出 localKeyMode，否则旧的 directBleMac 会继续抢占云端 MAC。
+        String label = selectedModel == null ? "" : selectedModel;
+        if (!label.contains("（本地密钥）")) {
+            localKeyMode = false;
+            directBleMac = "";
+        }
         prefs().edit().putInt("selectedIndex", selectedIndex).apply();
+        saveState();
         renderMainUi(false);
         renderSettingsUi();
+    }
+
+    /** 导入已有 gatt_ltmk；只保存 64 位密钥和设备描述，不把原始 JSON 写入日志。 */
+    private void importLocalLtmk(Uri uri) {
+        try {
+            InputStream is = getContentResolver().openInputStream(uri);
+            if (is == null) throw new Exception("无法读取选择的文件");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                if (bos.size() + n > 1024 * 1024) throw new Exception("密钥 JSON 文件过大");
+                bos.write(buf, 0, n);
+            }
+            is.close();
+            JSONObject root = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
+            JSONObject keyObj = root.optJSONObject("query_dev");
+            if (keyObj == null) keyObj = root;
+            String ltmk = keyObj.optString("gatt_ltmk", "").replace(" ", "").replace(":", "");
+            if (!ltmk.matches("(?i)[0-9a-f]{64}")) {
+                throw new Exception("JSON 中未找到 64 位十六进制 gatt_ltmk");
+            }
+            ltmk = ltmk.toLowerCase(Locale.US);
+            String model = root.optString("model", "BLE Mesh 灯泡");
+            String did = root.optString("did", "local-bulb");
+
+            localKeyMode = true;
+            directBleMac = "";
+            currentLtmk = ltmk;
+            selectedIndex = 0;
+            selectedDst = 0;
+            selectedModel = model;
+            meshKeysReady = true;
+            cloudLabels.clear();
+            cloudLabels.add(model + "（本地密钥）");
+            cloudAddrs.clear();
+            cloudAddrs.add(0);
+            cloudLtmks.clear();
+            cloudLtmks.add(ltmk);
+            JSONObject device = new JSONObject();
+            device.put("did", did);
+            device.put("model", model);
+            device.put("name", model);
+            JSONObject query = new JSONObject();
+            query.put("gatt_ltmk", ltmk);
+            JSONObject detail = new JSONObject();
+            detail.put("device", device);
+            detail.put("query_dev", query);
+            cloudDetails.clear();
+            cloudDetails.add(detail.toString());
+            prefs().edit().putBoolean("localKeyMode", true).putString("localLtmk", ltmk)
+                    .putString("localModel", model).putString("localDid", did)
+                    .putString("directBleMac", "").putInt("selectedIndex", 0).apply();
+            saveState();
+            if (loginDialog != null) loginDialog.dismiss();
+            connState = CONN_DISCONNECTED;
+            renderMainUi(false);
+            renderSettingsUi();
+            Toast.makeText(this, "本地密钥已导入；扫描并选择灯泡蓝牙设备", Toast.LENGTH_LONG).show();
+            showBleScanDialog();
+        } catch (Exception e) {
+            Toast.makeText(this, "导入失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private SharedPreferences prefs() {
@@ -3632,6 +3798,13 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 e.putString("ssecurity", session.ssecurity);
                 e.putString("serviceToken", session.serviceToken);
                 e.putString("cUserId", session.cUserId);
+            }
+            e.putBoolean("localKeyMode", localKeyMode);
+            if (localKeyMode && currentLtmk.matches("(?i)[0-9a-f]{64}")) {
+                e.putString("localLtmk", currentLtmk);
+                e.putString("localModel", selectedModel == null ? "BLE Mesh 灯泡" : selectedModel);
+                e.putString("localDid", cloudDid());
+                e.putString("directBleMac", directBleMac == null ? "" : directBleMac);
             }
             if (pendingNetKey.length() == 32) e.putString("netKey", pendingNetKey);
             if (pendingAppKey.length() == 32) e.putString("appKey", pendingAppKey);
@@ -3652,15 +3825,36 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             String userId = p.getString("userId", "");
             String ssecurity = p.getString("ssecurity", "");
             String serviceToken = p.getString("serviceToken", "");
-            if (userId.isEmpty() || ssecurity.isEmpty() || serviceToken.isEmpty() || serviceToken.equals("EXPIRED")) {
+            localKeyMode = p.getBoolean("localKeyMode", false);
+            String localLtmk = p.getString("localLtmk", "");
+            boolean hasSession = !userId.isEmpty() && !ssecurity.isEmpty()
+                    && !serviceToken.isEmpty() && !serviceToken.equals("EXPIRED");
+            boolean hasLocalKey = localKeyMode && localLtmk.matches("(?i)[0-9a-f]{64}");
+            if (!hasLocalKey) {
+                // 不完整的本地密钥不能继续携带旧蓝牙地址进入直连流程。
+                localKeyMode = false;
+                directBleMac = "";
+            }
+            if (!hasSession && !hasLocalKey) {
                 return false;
             }
-            CloudAuth.Session s = new CloudAuth.Session();
-            s.userId = userId;
-            s.ssecurity = ssecurity;
-            s.serviceToken = serviceToken;
-            s.cUserId = p.getString("cUserId", "");
-            session = s;
+            if (hasSession) {
+                CloudAuth.Session s = new CloudAuth.Session();
+                s.userId = userId;
+                s.ssecurity = ssecurity;
+                s.serviceToken = serviceToken;
+                s.cUserId = p.getString("cUserId", "");
+                session = s;
+            } else {
+                session = null;
+            }
+
+            if (hasLocalKey) {
+                currentLtmk = localLtmk.toLowerCase(Locale.US);
+                directBleMac = p.getString("directBleMac", "");
+                selectedModel = p.getString("localModel", "BLE Mesh 灯泡");
+                meshKeysReady = true;
+            }
 
             String netKey = p.getString("netKey", "");
             String appKey = p.getString("appKey", "");
@@ -3695,6 +3889,33 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 selectedDst = cloudAddrs.get(savedIdx);
                 selectedModel = cloudLabels.get(savedIdx);
                 currentLtmk = savedIdx < cloudLtmks.size() ? cloudLtmks.get(savedIdx) : "";
+            }
+            if (hasLocalKey) {
+                // 本地导入密钥优先于旧的云端数组。否则重启时 selectedIndex
+                // 会把 currentLtmk 覆盖成过期云端密钥，随后 FE95 认证失败。
+                String localModel = p.getString("localModel", "BLE Mesh 灯泡");
+                String localDid = p.getString("localDid", "local-bulb");
+                selectedModel = localModel;
+                currentLtmk = localLtmk.toLowerCase(Locale.US);
+                cloudLabels.clear();
+                cloudLabels.add(localModel + "（本地密钥）");
+                cloudAddrs.clear();
+                cloudAddrs.add(0);
+                cloudLtmks.clear();
+                cloudLtmks.add(currentLtmk);
+                cloudDetails.clear();
+                JSONObject device = new JSONObject();
+                device.put("did", localDid);
+                device.put("model", localModel);
+                device.put("name", localModel);
+                JSONObject query = new JSONObject();
+                query.put("gatt_ltmk", currentLtmk);
+                JSONObject detail = new JSONObject();
+                detail.put("device", device);
+                detail.put("query_dev", query);
+                cloudDetails.add(detail.toString());
+                selectedIndex = 0;
+                selectedDst = 0;
             }
             return true;
         } catch (Exception e) {

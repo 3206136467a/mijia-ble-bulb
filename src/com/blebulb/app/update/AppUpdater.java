@@ -410,9 +410,13 @@ public final class AppUpdater {
                 throw new IOException("下载内容不是有效的 APK 安装包");
             }
 
+            String expectedSha = info.sha256 == null ? "" : info.sha256.trim();
+            if (!expectedSha.matches("(?i)[0-9a-f]{64}")) {
+                tmpFile.delete();
+                throw new IOException("更新清单缺少有效的 APK SHA-256");
+            }
             String actualSha = toHex(sha.digest());
-            if (info.sha256 != null && info.sha256.length() == 64
-                    && !info.sha256.equalsIgnoreCase(actualSha)) {
+            if (!expectedSha.equalsIgnoreCase(actualSha)) {
                 tmpFile.delete();
                 throw new IOException("APK SHA-256 校验不匹配");
             }

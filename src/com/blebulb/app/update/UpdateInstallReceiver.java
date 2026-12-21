@@ -41,31 +41,18 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                 notifyUi(context, PackageInstaller.STATUS_FAILURE, "系统没有返回安装确认界面");
                 return;
             }
-            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-            Log.i(TAG, "received PackageInstaller confirmation intent component="
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Log.i(TAG, "starting PackageInstaller confirmation intent component="
                     + confirm.getComponent() + " package=" + confirm.getPackage()
                     + " flags=" + confirm.getFlags());
-            if (confirm != null) {
-                final Callback cb = sCallback;
-                if (cb != null) {
-                    new Handler(Looper.getMainLooper()).post(new Runnable() {
-                        @Override
-                        public void run() {
-                            cb.onInstallUserAction(confirm);
-                        }
-                    });
-                } else {
-                    try {
-                        context.startActivity(confirm);
-                    } catch (Exception e) {
-                        Log.e(TAG, "start confirm activity failed", e);
-                        notifyUi(context, PackageInstaller.STATUS_FAILURE, "无法拉起系统安装界面：" + e.getMessage());
-                        return;
-                    }
-                }
+            try {
+                context.startActivity(confirm);
+            } catch (Exception e) {
+                Log.e(TAG, "start confirm activity failed", e);
+                notifyUi(context, PackageInstaller.STATUS_FAILURE, "无法拉起系统安装界面：" + e.getMessage());
+                return;
             }
-            notifyUi(context, status, "请在系统弹窗中确认更新安装");
+            notifyUi(context, status, "已打开系统安装确认界面");
             return;
         }
 
