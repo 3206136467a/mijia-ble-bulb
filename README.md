@@ -78,6 +78,14 @@
 - Windows 本地重建 APK：153,084 字节；SHA-256 `61ba7f9c5166a13b7e304e498774033d5b2134671d0ea2d81de033fefd953d34`。本地包与 CI 发布包是不同构建产物，交付目录使用 CI 发布资产作为正式 APK。
 - 本地 FlowPacket 首次发送、两次重试与 ACK 状态迁移自测通过；本地 APK 编译、签名、zipalign 和组件元数据检查通过。当前 ADB 无在线设备，未做真机安装、组件点击或实体灯泡回归。
 
+## v1.0.16 发布记录（组件后台直连控灯）
+
+- GitHub Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.16>；Actions：<https://github.com/3206136467a/mijia-ble-bulb/actions/runs/50833650159>。
+- 版本 `1.0.16`（versionCode `17`）；正式 CI APK 为 `ble-bulb-1.0.16.apk`，148,988 字节，SHA-256 `46b44fcc26596eec7344043e447d57c46abb929bf228ee901a65462ddce7dec9`。
+- 桌面组件开/关通过 `connectedDevice` 前台服务执行，直接复用已保存设备资料和 BLE Mesh 登录，不启动主界面；调用前检查设备、蓝牙连接权限和适配器状态。
+- YGLC 开关帧、GET、开/关通知和截断色温通知的 JVM 自测 `PASS=6 FAIL=0`；本地 APK 编译、签名与 zipalign 检查通过。GitHub Actions Release 已成功，并将同一 APK 的版本、大小和 SHA-256 写入 `update.json`。
+- 当前 ADB 无在线手机，本轮未真机安装或点击组件，实体灯泡上的后台直连行为尚待真机实测。
+
 ## 项目源码
 
 完整工程位于同目录 `project`，包含 Android 原生源码、资源、构建脚本、发布工作流和更新器源码。`build/` 仅放本机临时测试代码，不属于交付源码。
