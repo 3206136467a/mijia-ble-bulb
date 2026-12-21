@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.3",
-  "version_name": "1.0.3",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.3",
-  "sha256": "623d979573b1cbc1c4cb5f9470216594a0886cad83282bdcce2e3eda4a226f7c",
-  "title": "灯泡 v1.0.3",
-  "changelog": "修复 Android 系统安装确认界面调起与回退。",
-  "version_code": 4,
-  "apk_name": "ble-bulb-1.0.3.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.3/ble-bulb-1.0.3.apk",
-  "published_at": "2026-12-21T07:00:00Z",
-  "apk_size": 144506
+  "tag_name": "v1.0.4",
+  "version_name": "1.0.4",
+  "version_code": 5,
+  "title": "灯泡 v1.0.4",
+  "changelog": "修复 Android 安装确认界面被更新弹窗遮挡的问题。",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.4",
+  "apk_name": "ble-bulb-1.0.4.apk",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.4/ble-bulb-1.0.4.apk",
+  "apk_size": 136314,
+  "sha256": "ef042eb64497c4c702bf23b2c21267aff7a18855362f21c054357e1a9ad23e73",
+  "published_at": "2026-12-21T07:22:27Z"
 }
