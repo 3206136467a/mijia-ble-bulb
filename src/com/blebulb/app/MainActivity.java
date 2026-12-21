@@ -2099,7 +2099,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             public void onInstallUserAction(Intent confirmIntent) {
                 if (isFinishing() || isDestroyed()) return;
                 try {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+                    if (updateDialog != null && updateDialog.isShowing()) {
+                        updateDialog.dismiss();
+                    }
                     startActivity(confirmIntent);
                 } catch (Exception e) {
                     trace("start install confirm failed: " + e);
