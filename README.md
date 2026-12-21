@@ -24,13 +24,13 @@
 ### 方式 1：本地一条命令推送（推荐）
 
 ```powershell
-pwsh -File scripts/publish-release.ps1 -VersionName 1.0.4 -VersionCode 5 -Notes "修复 OTP 会话复用与强化更新包哈希校验"
+pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes "修复 OTP 会话复用与强化更新包哈希校验"
 ```
 
 ### 方式 2：在 GitHub 网页直接点按钮推送
 
 1. 打开仓库 **Actions** → **Build & Publish Update** → 点击 **Run workflow**
-2. 填入新的 `version_name`（如 `1.0.4`）、递增的 `version_code`（如 `5`）和更新日志
+2. 填入新的 `version_name`（如 `1.0.8`）、递增的 `version_code`（如 `9`）和更新日志
 3. 点击运行，等待约 30 秒发布完成，手机端打开 App 即可收到自动更新弹窗
 
 ## 本地构建（无需 Gradle）
@@ -51,9 +51,8 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.4 -VersionCode 5 -Notes 
 
 ## 本次本地构建记录
 
-- APK：`蓝牙灯泡_ble-bulb-1.0.4.apk`；版本 `1.0.4`（versionCode `5`），大小 `148,602` 字节。
-- SHA-256：`eb376e15d8fc525f7e3ea73f06a4800102adaa6cacd4c6701879f554bef0cbf6`。
-- 本地 APK 不是 GitHub Release；`update.json` 保留远端 Release 元数据，不能将本地哈希误认为已发布版本。更新器现要求清单提供格式有效且匹配的 SHA-256，否则拒绝安装。
+- APK：版本 `1.0.8`（versionCode `9`）；文件大小和 SHA-256 以最终发布构建记录为准。
+- 更新器现要求清单提供格式有效且匹配的 SHA-256，否则拒绝安装。GitHub Actions Release 会生成 APK、哈希并更新 `update.json`。
 - 签名证书 SHA-256：`fbb61aefa72fb1e5d3a657e88c377e5de0b34e3273956ea687374f2d65eb765c`；已执行 `apksigner verify` 与 `zipalign -c`。
 - 当前 ADB 没有在线设备（无线调试已关闭），本轮未重新安装真机；历史 BLE 控灯验证仍有效，本轮新增 OTP/图形验证码与更新器哈希严格校验改动尚未完成真机回归。
 
