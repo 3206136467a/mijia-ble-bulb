@@ -68,12 +68,15 @@
 - `aapt2`、`javac --release 8`、`d8`、`zipalign` 和 `apksigner verify` 均通过；已静态核对 APK 版本和 App Widget 注册。
 - 当前 ADB 无在线设备，本轮未真机验证组件安装和握手重试；此版本尚未推送 GitHub 或发布 Release。
 
-## v1.0.15 本地复查构建（组件恢复与命令优先级）
+## v1.0.15 发布记录（组件恢复与连接等待优化）
 
 - 版本：`1.0.15`（versionCode `16`）。桌面组件 Intent 在接收后即消费；BLE 连接/权限等待期间的开关动作会随 Activity 状态恢复，避免旧 Intent 重放。
 - 组件开关命令在连接 ready 回调中优先入队，再读取其余灯泡状态；FlowPacket ACK 重试绑定到当前登录与 GATT 会话，旧连接定时器不会向新会话发帧。两次 ACK 重试仍无响应时立即关闭该连接尝试，不再额外等满 18 秒总超时。
 - 对 BLE 命令队列改为主线程立即入队（非主线程仍切回主线程），防止连接 ready 时 6 条状态查询抢在组件动作之前。
-- 本次验证范围：本地编译、FlowPacket 重试上限与 ACK 状态迁移自测、签名和 APK 组件清单静态检查；当前无在线 ADB 设备，未做真机安装、组件点击或物理控灯回归。此版本仍为本地构建，未推送 GitHub/Release。
+- GitHub Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.15>；Actions：<https://github.com/3206136467a/mijia-ble-bulb/actions/runs/50813360592>。
+- CI 发布 APK `ble-bulb-1.0.15.apk`：144,892 字节；SHA-256 `4469e723679cf57bd2be3c065b271540380d38f7fb1f1aa83923ea57a84886d1`。发布包通过 apksigner 校验，证书指纹与本地安装密钥一致；`update.json` 已同步相同版本、大小及哈希。
+- Windows 本地重建 APK：153,084 字节；SHA-256 `61ba7f9c5166a13b7e304e498774033d5b2134671d0ea2d81de033fefd953d34`。本地包与 CI 发布包是不同构建产物，交付目录使用 CI 发布资产作为正式 APK。
+- 本地 FlowPacket 首次发送、两次重试与 ACK 状态迁移自测通过；本地 APK 编译、签名、zipalign 和组件元数据检查通过。当前 ADB 无在线设备，未做真机安装、组件点击或实体灯泡回归。
 
 ## 项目源码
 
