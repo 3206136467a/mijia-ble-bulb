@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.4",
-  "version_name": "1.0.4",
-  "version_code": 5,
-  "title": "灯泡 v1.0.4",
-  "changelog": "修复 Android 安装确认界面被更新弹窗遮挡的问题。",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.4",
-  "apk_name": "ble-bulb-1.0.4.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.4/ble-bulb-1.0.4.apk",
-  "apk_size": 136314,
-  "sha256": "ef042eb64497c4c702bf23b2c21267aff7a18855362f21c054357e1a9ad23e73",
-  "published_at": "2026-12-21T07:22:27Z"
+  "published_at": "2026-12-21T07:35:55Z",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.5",
+  "sha256": "e317a8004a6a117d0e27d38919d64cdcfd910551672af3aec325d9769eced00e",
+  "title": "灯泡 v1.0.5",
+  "apk_size": 140410,
+  "apk_name": "ble-bulb-1.0.5.apk",
+  "version_name": "1.0.5",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.5/ble-bulb-1.0.5.apk",
+  "changelog": "修复 PackageInstaller 安装确认界面未显示：现由 BroadcastReceiver 直接启动 Android 系统确认页，避免 Activity 对话框拦截。",
+  "version_code": 6,
+  "tag_name": "v1.0.5"
 }
