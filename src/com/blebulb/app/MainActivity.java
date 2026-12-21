@@ -2512,7 +2512,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         }
         if (updateDialogStatusView != null) {
             updateDialogStatusView.setVisibility(View.VISIBLE);
-            updateDialogStatusView.setText("正在提交系统安装包，请在弹窗中点击更新…");
+        updateDialogStatusView.setText("正在提交系统安装任务…");
         }
         io.execute(new Runnable() {
             @Override
@@ -2520,13 +2520,21 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 try {
                     AppUpdater.installApk(MainActivity.this, apkFile);
                     trace("PackageInstaller session committed for " + apkFile.getName());
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (updateDialogStatusView != null) {
+                                updateDialogStatusView.setText("系统已接收安装任务。若没有出现安装确认页，请点下方“安装更新”重试；也可点“浏览器下载”后手动安装。");
+                            }
+                        }
+                    });
                 } catch (final Exception e) {
                     trace("installApk failed: " + e);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             if (updateDialogStatusView != null) {
-                                updateDialogStatusView.setText("安装调起失败：" + e.getMessage());
+                                updateDialogStatusView.setText("安装任务提交失败：" + e.getMessage() + "。请检查“安装未知应用”权限后重试，或使用浏览器下载。");
                             }
                             Toast.makeText(MainActivity.this, "安装失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
                         }

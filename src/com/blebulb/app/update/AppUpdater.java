@@ -456,6 +456,9 @@ public final class AppUpdater {
             throw new IOException("安装包文件不存在");
         }
         Context appCtx = ctx.getApplicationContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(appCtx)) {
+            throw new IOException("未授予本应用安装未知应用权限");
+        }
         PackageInstaller installer = appCtx.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -490,6 +493,7 @@ public final class AppUpdater {
             }
             PendingIntent pi = PendingIntent.getBroadcast(appCtx, sessionId, cbIntent, piFlags);
             session.commit(pi.getIntentSender());
+            Log.i(TAG, "PackageInstaller session committed id=" + sessionId);
         } catch (IOException e) {
             try {
                 installer.abandonSession(sessionId);

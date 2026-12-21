@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Build;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -46,13 +47,20 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                     + confirm.getComponent() + " package=" + confirm.getPackage()
                     + " flags=" + confirm.getFlags());
             try {
-                context.startActivity(confirm);
+                if (Build.VERSION.SDK_INT >= 34) {
+                    context.startActivity(confirm, android.app.ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                    android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                            .toBundle());
+                } else {
+                    context.startActivity(confirm);
+                }
             } catch (Exception e) {
                 Log.e(TAG, "start confirm activity failed", e);
                 notifyUi(context, PackageInstaller.STATUS_FAILURE, "无法拉起系统安装界面：" + e.getMessage());
                 return;
             }
-            notifyUi(context, status, "已打开系统安装确认界面");
+            notifyUi(context, status, "已提交系统安装确认界面");
             return;
         }
 
