@@ -12,7 +12,7 @@
   - 开关 (`03 06`)、亮度 1–100% (`03 01`)、色温 2700–6500K (`03 02`)
   - 延时关灯 0–60 分钟 (`03 03`)、凌动™开关 (`03 05`)、通电默认状态 (`03 0B`)
   - 小米账号登录（账号密码 / 短信 OTP / 米家扫码）：复用 OTP `identity_session/context`、支持图形验证码输入、展示 70022 会话诊断；本地持久化会话并自动拉取 `gatt_ltmk` 与设备列表
-- **桌面快捷组件**：两格宽的主屏小组件，分别提供“开灯”和“关灯”；点击后唤起 App，自动直连已保存设备并发送明确电源指令，不依赖当前灯光状态。连接/权限等待期间可恢复操作，且旧 Intent 会被消费。
+- **桌面快捷组件**：两格宽的主屏小组件，分别提供“开灯”和“关灯”；点击后由 `connectedDevice` 前台服务直接连接已保存设备并发送明确电源指令，不启动主界面，也不依赖当前灯光状态。通知显示连接和执行结果；组件操作需要先在 App 中完成设备配置并授予蓝牙连接权限。YGLC 帧构造和通知解析可用 `tests/WidgetPowerSelfTest.java` 做 JVM 自测。
 - **GitHub 自动更新**
   - 启动时静默检查（可在「设置 -> 应用更新」中开关），也支持手动检查更新
   - 三层查询兜底：GitHub Releases REST API → 仓库 `raw` `update.json` → `/releases/latest` 302 重定向解析
@@ -25,7 +25,7 @@
 ### 方式 1：本地一条命令推送（推荐）
 
 ```powershell
-  pwsh -File scripts/publish-release.ps1 -VersionName 1.0.15 -VersionCode 16 -Notes "复查桌面组件状态恢复与BLE命令优先级"
+  pwsh -File scripts/publish-release.ps1 -VersionName 1.0.16 -VersionCode 17 -Notes "桌面组件改为前台服务直接执行 BLE 开关"
 ```
 
 ### 方式 2：在 GitHub 网页直接点按钮推送

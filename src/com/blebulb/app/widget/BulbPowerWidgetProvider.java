@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.widget.RemoteViews;
 
-import com.blebulb.app.MainActivity;
 import com.blebulb.app.R;
 
 /** 两格宽的桌面开灯/关灯快捷入口。 */
@@ -24,12 +23,14 @@ public final class BulbPowerWidgetProvider extends AppWidgetProvider {
 
     private PendingIntent powerIntent(Context context, boolean turnOn) {
         int power = turnOn ? 1 : 0;
-        Intent intent = new Intent(context, MainActivity.class);
-        intent.setAction(turnOn ? "com.blebulb.app.widget.POWER_ON" : "com.blebulb.app.widget.POWER_OFF");
-        intent.putExtra(MainActivity.EXTRA_WIDGET_POWER, power);
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Intent intent = new Intent(context, WidgetPowerService.class);
+        intent.setAction(turnOn ? WidgetPowerService.ACTION_POWER_ON : WidgetPowerService.ACTION_POWER_OFF);
+        intent.putExtra(WidgetPowerService.EXTRA_POWER, power);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (android.os.Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getActivity(context, power, intent, flags);
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            return PendingIntent.getForegroundService(context, power, intent, flags);
+        }
+        return PendingIntent.getService(context, power, intent, flags);
     }
 }

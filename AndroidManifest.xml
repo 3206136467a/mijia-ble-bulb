@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- GitHub 自动更新：调起系统安装器更新 APK（Android 8+） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 用户点击桌面组件时，允许 BLE 控制在前台服务中持续到命令发送完成 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <!-- 蓝牙（Android 11 及以下） -->
     <uses-permission android:name="android.permission.BLUETOOTH"
@@ -58,6 +61,11 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/bulb_power_widget_info" />
         </receiver>
+
+        <service
+            android:name=".widget.WidgetPowerService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <provider
             android:name=".update.UpdateApkProvider"
