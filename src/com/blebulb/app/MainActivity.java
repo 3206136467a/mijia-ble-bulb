@@ -2099,10 +2099,17 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             public void onInstallUserAction(Intent confirmIntent) {
                 if (isFinishing() || isDestroyed()) return;
                 try {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(confirmIntent);
                 } catch (Exception e) {
                     trace("start install confirm failed: " + e);
-                    Toast.makeText(MainActivity.this, "无法打开系统安装确认界面：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                    String message = "无法打开系统安装确认界面：" + e.getMessage();
+                    if (updateDialogStatusView != null) {
+                        updateDialogStatusView.setVisibility(View.VISIBLE);
+                        updateDialogStatusView.setText(message);
+                    }
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    openInstallConfirmationFallback();
                 }
             }
 
@@ -2122,7 +2129,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                         updateDialog.dismiss();
                     }
                 } else {
-                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                    }
                     if (updateDialogPrimaryBtn != null) {
                         updateDialogPrimaryBtn.setEnabled(true);
                         updateDialogPrimaryBtn.setAlpha(1f);
@@ -2131,6 +2140,19 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 }
             }
         });
+    }
+
+    private void openInstallConfirmationFallback() {
+        if (lastDownloadedApkFile == null || !lastDownloadedApkFile.isFile()) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(Uri.fromFile(lastDownloadedApkFile),
+                    "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(intent);
+        } catch (Exception e) {
+            trace("open APK install fallback failed: " + e);
+        }
     }
 
     private void checkForUpdates(final boolean manual) {

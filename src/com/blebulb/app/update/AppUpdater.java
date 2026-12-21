@@ -476,10 +476,11 @@ public final class AppUpdater {
                 try { out.close(); } catch (Exception ignore) {}
             }
 
-            // targetSdk 34+ 要求 FLAG_MUTABLE 的 PendingIntent 必须使用显式 Intent
+            // 使用显式、可变 PendingIntent 接收 PackageInstaller 回填的确认 Intent。
+            // 用 FLAG_ONE_SHOT 避免系统重发 session 回调时重复启动安装确认页。
             Intent cbIntent = new Intent(appCtx, UpdateInstallReceiver.class);
             cbIntent.setAction(UpdateInstallReceiver.ACTION_INSTALL_RESULT);
-            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_ONE_SHOT;
             if (Build.VERSION.SDK_INT >= 31) {
                 piFlags |= PendingIntent.FLAG_MUTABLE;
             }

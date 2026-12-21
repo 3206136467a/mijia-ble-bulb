@@ -37,6 +37,13 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
 
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             final Intent confirm = (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm == null) {
+                notifyUi(context, PackageInstaller.STATUS_FAILURE, "系统没有返回安装确认界面");
+                return;
+            }
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Log.i(TAG, "received PackageInstaller confirmation intent component="
+                    + confirm.getComponent() + " package=" + confirm.getPackage());
             if (confirm != null) {
                 final Callback cb = sCallback;
                 if (cb != null) {
@@ -47,7 +54,6 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                         }
                     });
                 } else {
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     try {
                         context.startActivity(confirm);
                     } catch (Exception e) {
