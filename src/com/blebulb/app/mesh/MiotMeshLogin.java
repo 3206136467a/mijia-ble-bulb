@@ -60,6 +60,7 @@ public class MiotMeshLogin {
     private byte[] ltmk;           // 32 字节（云端 gatt_ltmk）
 
     private int state = 0;
+    private int flowRetries = 0;
 
     public MiotMeshLogin(Listener l) {
         this.listener = l;
@@ -79,6 +80,14 @@ public class MiotMeshLogin {
 
     public boolean isComplete() {
         return state >= 11;
+    }
+
+    public boolean isWaitingForFlowAck() {
+        return state == 3;
+    }
+
+    public boolean isWaitingForInitialResponse() {
+        return state == 2;
     }
 
     /** 生成客户端 P-256 密钥对，返回 64 字节裸公钥（x||y） */
@@ -156,6 +165,7 @@ public class MiotMeshLogin {
     public byte[] start() throws Exception {
         generateKeyPair();
         state = 0;
+        flowRetries = 0;
         return new byte[]{(byte) 0xA4};
     }
 
@@ -275,6 +285,10 @@ public class MiotMeshLogin {
             listener.onLog("state2 timeout -> 发 FlowPacket");
             out.add(new byte[]{0x00, 0x00, 0x00, 0x03, 0x01, 0x00});
             state = 3;
+        } else if (state == 3 && flowRetries < 2) {
+            flowRetries++;
+            listener.onLog("state3 FlowPacket ACK timeout -> retry " + flowRetries);
+            out.add(new byte[]{0x00, 0x00, 0x00, 0x03, 0x01, 0x00});
         }
         return out;
     }

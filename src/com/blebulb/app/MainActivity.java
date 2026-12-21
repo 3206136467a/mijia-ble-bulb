@@ -91,6 +91,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class MainActivity extends Activity implements BleBulbManager.Listener, MeshNode.Listener {
 
+    public static final String EXTRA_WIDGET_POWER = "widget_power";
+    private static final String STATE_WIDGET_POWER = "pending_widget_power";
     private static final int REQ_PERM = 1001;
     private static final int REQ_INSTALL_PERM = 1002;
     private static final int REQ_IMPORT_LTMK = 1003;
@@ -282,6 +284,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     // 设备真实状态（由 0102 回包更新）
     private boolean isOn = false;
     private int devOn = -1;            // -1 未知, 0 关, 1 开
+    private int pendingWidgetPower = -1;
+    private boolean activityReady = false;
     private int devBrightness = -1;    // -1 未知, 1..100
     private int devColorTempK = -1;    // -1 未知, 2700..6500
     private int devDelayOffMin = 0;    // 0 关闭, 1..60 分钟
@@ -355,6 +359,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            pendingWidgetPower = savedInstanceState.getInt(STATE_WIDGET_POWER, -1);
+        }
+        captureWidgetPower(getIntent());
         setupImmersiveWindow();
         setContentView(R.layout.activity_main);
 
@@ -425,11 +433,60 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         if (AppUpdater.isAutoCheckEnabled(this)) {
             main.postDelayed(autoUpdateCheckTask, 2200L);
         }
+        activityReady = true;
+        if (pendingWidgetPower >= 0 && hasAllPermissions()) {
+            if (bleDirectReady()) dispatchWidgetPower();
+            else if (connState != CONN_CONNECTING) connectSelectedBulb();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureWidgetPower(intent);
+        if (activityReady) {
+            if (pendingWidgetPower >= 0 && !hasAllPermissions()) {
+                pendingAutoConnect = true;
+                requestPermissions();
+            } else if (pendingWidgetPower >= 0 && bleDirectReady()) dispatchWidgetPower();
+            else if (pendingWidgetPower >= 0 && connState != CONN_CONNECTING) connectSelectedBulb();
+        }
+    }
+
+    private void captureWidgetPower(Intent intent) {
+        if (intent != null && intent.hasExtra(EXTRA_WIDGET_POWER)) {
+            int power = intent.getIntExtra(EXTRA_WIDGET_POWER, -1);
+            intent.removeExtra(EXTRA_WIDGET_POWER);
+            if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+            if (power == 0 || power == 1) pendingWidgetPower = power;
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        outState.putInt(STATE_WIDGET_POWER, pendingWidgetPower);
+        super.onSaveInstanceState(outState);
+    }
+
+    private void dispatchWidgetPower() {
+        if (pendingWidgetPower < 0 || !bleDirectReady()) return;
+        final boolean turnOn = pendingWidgetPower == 1;
+        pendingWidgetPower = -1;
+        trace("home widget power=" + (turnOn ? "on" : "off"));
+        sendPowerCommand(turnOn);
+        Toast.makeText(this, turnOn ? "桌面组件：开灯" : "桌面组件：关灯", Toast.LENGTH_SHORT).show();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingWidgetPower >= 0 && meshKeysReady && !currentLtmk.isEmpty()
+                && hasAllPermissions() && ble.isEnabled()
+                && connState != CONN_CONNECTING) {
+            if (bleDirectReady()) dispatchWidgetPower();
+            else connectSelectedBulb();
+        }
         if (pendingInstallPermApkFile != null && AppUpdater.canRequestPackageInstalls(this)) {
             File apk = pendingInstallPermApkFile;
             pendingInstallPermApkFile = null;
@@ -470,6 +527,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     @Override
     protected void onDestroy() {
+        activityReady = false;
+        miotLogin = null;
         main.removeCallbacks(connectTimeoutTask);
         main.removeCallbacks(delayPollTask);
         main.removeCallbacks(autoUpdateCheckTask);
@@ -2744,6 +2803,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             @Override
             public void onMeshDisconnected() {
                 fe95Mode = false;
+                miotLogin = null;
                 specSessionGen++;
                 bleSessionGen++;
                 miotBleReady = false;
@@ -2903,21 +2963,31 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
             @Override
             public void onFe95Notify(byte[] data, boolean from0010) {
-                if (miotLogin == null || data == null) return;
-                List<byte[]> writes = miotLogin.notify(from0010, data);
+                final MiotMeshLogin login = miotLogin;
+                final Fe95MiotClient client = fe95;
+                if (login == null || client == null || data == null) return;
+                List<byte[]> writes = login.notify(from0010, data);
                 if (writes != null) {
                     for (byte[] w : writes) {
-                        if (w.length == 4 && (w[0] == 0x50 || (w[0] & 0xFF) == 0xA4)) fe95.write10(w);
-                        else fe95.write16(w);
+                        if (w.length == 4 && (w[0] == 0x50 || (w[0] & 0xFF) == 0xA4)) client.write10(w);
+                        else client.write16(w);
+                        if (w.length == 6 && w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 3) {
+                            scheduleFlowAckRetry(login, client);
+                        }
                     }
                     for (byte[] w : writes) {
                         if (w.length == 4 && w[0] == 0x50) {
                             main.postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
-                                    if (miotLogin != null) {
-                                        List<byte[]> t = miotLogin.onTimeout();
-                                        for (byte[] tw : t) fe95.write16(tw);
+                                    if (isCurrentHandshake(login, client)
+                                            && login.isWaitingForInitialResponse()) {
+                                        List<byte[]> t = login.onTimeout();
+                                        for (byte[] tw : t) {
+                                            client.write16(tw);
+                                            if (tw.length == 6 && tw[0] == 0 && tw[1] == 0
+                                                    && tw[2] == 0 && tw[3] == 3) scheduleFlowAckRetry(login, client);
+                                        }
                                     }
                                 }
                             }, 300L);
@@ -2949,9 +3019,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                         connState = CONN_CONNECTED;
                         renderMainUi(true);
                         renderSettingsUi();
+                        dispatchWidgetPower();
+                        requestAllYglcState();
                     }
                 });
-                requestAllYglcState();
             }
 
             @Override
@@ -2965,6 +3036,32 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             }
         });
         fe95.onServicesDiscovered(g);
+    }
+
+    private boolean isCurrentHandshake(MiotMeshLogin login, Fe95MiotClient client) {
+        return activityReady && connState == CONN_CONNECTING && !miotBleReady
+                && login != null && client != null && login == miotLogin && client == fe95;
+    }
+
+    private void scheduleFlowAckRetry(final MiotMeshLogin login, final Fe95MiotClient client) {
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!isCurrentHandshake(login, client)) return;
+                List<byte[]> retry = login.onTimeout();
+                if (retry.isEmpty() && login.isWaitingForFlowAck()) {
+                    trace("FlowPacket ACK timeout after two retries; closing this BLE attempt");
+                    main.removeCallbacks(connectTimeoutTask);
+                    if (ble != null) ble.disconnect();
+                    onBleDisconnectedUi();
+                    return;
+                }
+                for (byte[] frame : retry) {
+                    client.write16(frame);
+                    scheduleFlowAckRetry(login, client);
+                }
+            }
+        }, 900L);
     }
 
     private boolean bleDirectReady() {
@@ -2990,7 +3087,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         if ("set:2:1".equals(key)) queuedSetOn = true;
         else if ("set:2:2".equals(key)) queuedSetBr = true;
         else if ("set:2:3".equals(key)) queuedSetCt = true;
-        main.post(new Runnable() {
+        Runnable enqueue = new Runnable() {
             @Override
             public void run() {
                 if (!bleDirectReady()) {
@@ -3006,7 +3103,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 bleCmdQueue.addLast(new BleCmd(key, plain, what));
                 pumpBleCmd(bleSessionGen);
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) enqueue.run();
+        else main.post(enqueue);
     }
 
     private void pumpBleCmd(final int gen) {

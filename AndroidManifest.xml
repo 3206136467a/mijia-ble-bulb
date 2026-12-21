@@ -46,6 +46,19 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".widget.BulbPowerWidgetProvider"
+            android:exported="true"
+            android:label="灯泡开关"
+            android:icon="@drawable/ic_launcher">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/bulb_power_widget_info" />
+        </receiver>
+
         <provider
             android:name=".update.UpdateApkProvider"
             android:authorities="com.blebulb.app.updates"

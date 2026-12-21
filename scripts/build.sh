@@ -53,7 +53,16 @@ echo "== Building ${PKG_NAME} v${VER_NAME} (code=${VER_CODE}) =="
 echo "SDK=${SDK} | build-tools=$(basename "${BT_DIR}") | platform=$(basename "$(dirname "${PLAT_JAR}")")"
 
 echo "== aapt2 compile =="
-"${BT_DIR}/aapt2" compile --dir "${PROJ_DIR}/res" -o "${FLAT_DIR}/res.zip"
+RES_SOURCE="${PROJ_DIR}/build/res-source"
+rm -rf "${RES_SOURCE}"
+mkdir -p "${RES_SOURCE}"
+while IFS= read -r -d '' file; do
+    rel="${file#"${PROJ_DIR}/res/"}"
+    target="${RES_SOURCE}/${rel}"
+    mkdir -p "$(dirname "${target}")"
+    cp "${file}" "${target}"
+done < <(find "${PROJ_DIR}/res" -type f ! -name '*.md' -print0)
+"${BT_DIR}/aapt2" compile --dir "${RES_SOURCE}" -o "${FLAT_DIR}/res.zip"
 
 echo "== aapt2 link =="
 UNSIGNED_APK="${OUT_DIR}/base_unsigned.apk"

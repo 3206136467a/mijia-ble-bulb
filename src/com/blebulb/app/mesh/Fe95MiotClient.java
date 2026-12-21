@@ -147,6 +147,7 @@ public class Fe95MiotClient {
 
     public boolean onServicesDiscovered(BluetoothGatt g) {
         this.gatt = g;
+        requestHighConnectionPriority();
         BluetoothGattService svc = g.getService(SVC_FE95);
         if (svc == null) return false;
         for (BluetoothGattService s : g.getServices()) {
@@ -169,15 +170,8 @@ public class Fe95MiotClient {
         try {
             g.setCharacteristicNotification(c10, true);
             g.setCharacteristicNotification(c16, true);
-            if (c1a != null) g.setCharacteristicNotification(c1a, true);
-            // 其他可通知特征也订阅（0017/0018/001b/001c），看设备响应到底走哪个
-            for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
-                String u = ch.getUuid().toString().toLowerCase();
-                if (u.startsWith("00000017") || u.startsWith("00000018")
-                        || u.startsWith("0000001b") || u.startsWith("0000001c")) {
-                    try { g.setCharacteristicNotification(ch, true); } catch (Exception ignore) {}
-                }
-            }
+            if (!miotBleFound && c1a != null) g.setCharacteristicNotification(c1a, true);
+            if (!miotBleFound && c1b != null) g.setCharacteristicNotification(c1b, true);
         } catch (Exception e) {
             cb.onFe95Error("enableNotification: " + e);
             return false;
@@ -185,14 +179,10 @@ public class Fe95MiotClient {
         // 依次开启各特征 CCCD 通知（严格串行）
         enqueue(new Op(c10, null, c10.getDescriptor(CCCD), "cccd10"));
         enqueue(new Op(c16, null, c16.getDescriptor(CCCD), "cccd16"));
-        if (c1a != null) enqueue(new Op(c1a, null, c1a.getDescriptor(CCCD), "cccd1a"));
-        for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
-            String u = ch.getUuid().toString().toLowerCase();
-            if (u.startsWith("00000017") || u.startsWith("00000018")
-                    || u.startsWith("0000001b") || u.startsWith("0000001c")) {
-                BluetoothGattDescriptor d = ch.getDescriptor(CCCD);
-                if (d != null) enqueue(new Op(ch, null, d, "cccd" + u.substring(4, 8)));
-            }
+        if (!miotBleFound && c1a != null) enqueue(new Op(c1a, null, c1a.getDescriptor(CCCD), "cccd1a"));
+        if (!miotBleFound && c1b != null) enqueue(new Op(c1b, null, c1b.getDescriptor(CCCD), "cccd1b"));
+        if (cMiotNotify != null) {
+            try { g.setCharacteristicNotification(cMiotNotify, true); } catch (Exception ignore) {}
         }
         return true;
     }
@@ -318,6 +308,16 @@ public class Fe95MiotClient {
         cb.onFe95Log("MTU 协商完成 mtu=" + mtu + " status=" + status);
         cb.onFe95Log("全部 CCCD 写入完成，FE95 就绪");
         cb.onFe95Ready();
+    }
+
+    public void requestHighConnectionPriority() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || gatt == null) return;
+        try {
+            boolean ok = gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+            cb.onFe95Log("requestConnectionPriority(HIGH) ok=" + ok);
+        } catch (Exception e) {
+            cb.onFe95Log("requestConnectionPriority failed: " + e.getClass().getSimpleName());
+        }
     }
 
     /** 在外部 onCharacteristicWrite 回调里调用 */

@@ -1,6 +1,6 @@
 # 米家 BLE Mesh 灯泡独立控制 App (`com.blebulb.app`)
 
-轻量级纯原生 Android 控制端（零第三方依赖、零 Gradle、约 145 KB），专为 **米家 LED 灯泡蓝牙 Mesh 版 (`yeelink.light.mbulb3`)** 打造，复刻米家三页界面，并通过 **FE95 `miot-mesh-login` + `mi.miot.ble` (`0101`/`0102`) AES-CCM YGLC 协议** 实现手机直连控灯与真实状态回读，内置 **GitHub Releases 自动更新**。
+轻量级纯原生 Android 控制端（零第三方依赖、零 Gradle、约 150 KB），专为 **米家 LED 灯泡蓝牙 Mesh 版 (`yeelink.light.mbulb3`)** 打造，复刻米家三页界面，并通过 **FE95 `miot-mesh-login` + `mi.miot.ble` (`0101`/`0102`) AES-CCM YGLC 协议** 实现手机直连控灯与真实状态回读，内置 **GitHub Releases 自动更新**。
 
 ## 核心功能
 
@@ -12,6 +12,7 @@
   - 开关 (`03 06`)、亮度 1–100% (`03 01`)、色温 2700–6500K (`03 02`)
   - 延时关灯 0–60 分钟 (`03 03`)、凌动™开关 (`03 05`)、通电默认状态 (`03 0B`)
   - 小米账号登录（账号密码 / 短信 OTP / 米家扫码）：复用 OTP `identity_session/context`、支持图形验证码输入、展示 70022 会话诊断；本地持久化会话并自动拉取 `gatt_ltmk` 与设备列表
+- **桌面快捷组件**：两格宽的主屏小组件，分别提供“开灯”和“关灯”；点击后唤起 App，自动直连已保存设备并发送明确电源指令，不依赖当前灯光状态。连接/权限等待期间可恢复操作，且旧 Intent 会被消费。
 - **GitHub 自动更新**
   - 启动时静默检查（可在「设置 -> 应用更新」中开关），也支持手动检查更新
   - 三层查询兜底：GitHub Releases REST API → 仓库 `raw` `update.json` → `/releases/latest` 302 重定向解析
@@ -24,7 +25,7 @@
 ### 方式 1：本地一条命令推送（推荐）
 
 ```powershell
-  pwsh -File scripts/publish-release.ps1 -VersionName 1.0.13 -VersionCode 14 -Notes "改用前台系统安装器流程"
+  pwsh -File scripts/publish-release.ps1 -VersionName 1.0.15 -VersionCode 16 -Notes "复查桌面组件状态恢复与BLE命令优先级"
 ```
 
 ### 方式 2：在 GitHub 网页直接点按钮推送
@@ -57,6 +58,22 @@
 - 参考用户提供的安装器实现：不再创建后台 `PackageInstaller` session，而是从 Activity 主线程启动系统 `INSTALL_PACKAGE`；APK 通过非导出、只读、按 URI 授权的 Provider 暴露。
 - 仍保留下载后 APK 魔数与清单 SHA-256 校验；未通过校验的 APK 不会被交给安装器。
 - GitHub Actions 已成功构建并发布；当前 ADB 无在线设备，未做本轮真机安装回归；历史 BLE 控灯验证仍有效。
+
+## v1.0.14 本地构建（桌面组件与 BLE 握手恢复）
+
+- 版本：`1.0.14`（versionCode `15`）。新增两格宽 Android 主屏小组件，分别发送明确的开灯/关灯动作。
+- FE95 直连设备不再订阅无关的 0017/0018/001B/001C 通知；没有 `mi.miot.ble` 直连通道时保留 Spec v2 需要的 001A/001B 通知，并在连接握手时请求高优先级。
+- 针对 FlowPacket 发出后未收到 ACK 的情况增加最多两次有界重试；不跳过认证或密钥校验。
+- APK：`ble-bulb-1.0.14.apk`，153,084 字节；SHA-256：`de91acb88aa59edd5ff2f685a1341ba8c00350cc7c421db65cf58d49a4d1df98`。签名证书指纹与此前构建所用证书一致。
+- `aapt2`、`javac --release 8`、`d8`、`zipalign` 和 `apksigner verify` 均通过；已静态核对 APK 版本和 App Widget 注册。
+- 当前 ADB 无在线设备，本轮未真机验证组件安装和握手重试；此版本尚未推送 GitHub 或发布 Release。
+
+## v1.0.15 本地复查构建（组件恢复与命令优先级）
+
+- 版本：`1.0.15`（versionCode `16`）。桌面组件 Intent 在接收后即消费；BLE 连接/权限等待期间的开关动作会随 Activity 状态恢复，避免旧 Intent 重放。
+- 组件开关命令在连接 ready 回调中优先入队，再读取其余灯泡状态；FlowPacket ACK 重试绑定到当前登录与 GATT 会话，旧连接定时器不会向新会话发帧。两次 ACK 重试仍无响应时立即关闭该连接尝试，不再额外等满 18 秒总超时。
+- 对 BLE 命令队列改为主线程立即入队（非主线程仍切回主线程），防止连接 ready 时 6 条状态查询抢在组件动作之前。
+- 本次验证范围：本地编译、FlowPacket 重试上限与 ACK 状态迁移自测、签名和 APK 组件清单静态检查；当前无在线 ADB 设备，未做真机安装、组件点击或物理控灯回归。此版本仍为本地构建，未推送 GitHub/Release。
 
 ## 项目源码
 

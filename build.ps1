@@ -127,7 +127,17 @@ Write-Host "SDK=$sdk | build-tools=$(Split-Path $bt -Leaf)"
 
 # 1) aapt2 compile -> link
 Write-Host '== aapt2 compile =='
-& (Join-Path $bt 'aapt2.exe') compile --dir $resDir -o (Join-Path $flatDir 'res.zip')
+$resSource = Join-Path $proj 'build\res-source'
+Remove-Item $resSource -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $resSource -Force | Out-Null
+Get-ChildItem $resDir -File -Recurse | Where-Object { $_.Extension -ne '.md' } | ForEach-Object {
+    $relative = [System.IO.Path]::GetRelativePath($resDir, $_.FullName)
+    $target = Join-Path $resSource $relative
+    $targetParent = Split-Path $target -Parent
+    New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
+    Copy-Item $_.FullName $target -Force
+}
+& (Join-Path $bt 'aapt2.exe') compile --dir $resSource -o (Join-Path $flatDir 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile 失败' }
 
 Write-Host '== aapt2 link =='
