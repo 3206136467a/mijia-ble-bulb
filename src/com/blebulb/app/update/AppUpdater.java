@@ -48,6 +48,10 @@ public final class AppUpdater {
     public static final String LATEST_WEB_URL = REPO_URL + "/releases/latest";
     public static final String RAW_MANIFEST_URL =
             "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/main/update.json";
+    private static final String[] GITHUB_MIRROR_PREFIXES = {
+            "https://ghproxy.net/",
+            "https://gh-proxy.com/"
+    };
 
     private static final String TAG = "BleBulbUpdate";
     private static final String PREF_NAME = "blebulb_update";
@@ -220,6 +224,21 @@ public final class AppUpdater {
             Log.w(TAG, "Raw manifest fallback failed: " + e);
         }
 
+        for (String prefix : GITHUB_MIRROR_PREFIXES) {
+            try {
+                HttpResp resp = httpGet(prefix + RAW_MANIFEST_URL, ua, false);
+                if (resp.code == 200) {
+                    ReleaseInfo info = parseManifestJson(resp.body);
+                    if (info != null && !info.apkUrl.isEmpty()) {
+                        info.source = "GitHub mirror manifest";
+                        return info;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Mirror manifest failed: " + e.getClass().getSimpleName());
+            }
+        }
+
         // 3) 兜底 B：解析 /releases/latest 的 302 重定向获取最新 tag
         try {
             ReleaseInfo info = fetchViaLatestRedirect(ua);
@@ -347,6 +366,30 @@ public final class AppUpdater {
         if (info == null || info.apkUrl == null || info.apkUrl.isEmpty()) {
             throw new IOException("更新包下载地址为空");
         }
+        Exception lastError = null;
+        String[] urls = new String[GITHUB_MIRROR_PREFIXES.length + 1];
+        urls[0] = info.apkUrl;
+        for (int i = 0; i < GITHUB_MIRROR_PREFIXES.length; i++) {
+            urls[i + 1] = GITHUB_MIRROR_PREFIXES[i] + info.apkUrl;
+        }
+        for (int i = 0; i < urls.length; i++) {
+            if (cancelFlag != null && cancelFlag.get()) throw new IOException("已取消下载");
+            try {
+                return downloadApkFromUrl(ctx, info, urls[i], progressListener, cancelFlag);
+            } catch (Exception e) {
+                lastError = e;
+                Log.w(TAG, "APK source " + (i + 1) + " failed: " + e.getClass().getSimpleName());
+            }
+        }
+        throw lastError == null ? new IOException("所有更新下载源均失败") : lastError;
+    }
+
+    private static File downloadApkFromUrl(
+            Context ctx,
+            ReleaseInfo info,
+            String apkUrl,
+            ProgressListener progressListener,
+            AtomicBoolean cancelFlag) throws Exception {
         File dir = new File(ctx.getCacheDir(), "updates");
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException("无法创建更新缓存目录");
@@ -359,7 +402,7 @@ public final class AppUpdater {
         if (tmpFile.exists()) tmpFile.delete();
 
         String ua = "ble-bulb-android/" + getCurrentVersionName(ctx);
-        HttpURLConnection conn = openFollowingRedirects(info.apkUrl, ua, 6);
+        HttpURLConnection conn = openFollowingRedirects(apkUrl, ua, 6);
         try {
             int code = conn.getResponseCode();
             if (code != 200) {
