@@ -1,11 +1,10 @@
 package com.blebulb.app.update;
 
-import android.app.PendingIntent;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -21,7 +20,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -36,9 +34,10 @@ import java.util.regex.Pattern;
  *  1) 主通道：GitHub Releases REST API（/repos/{owner}/{repo}/releases/latest）
  *  2) 限流兜底：raw.githubusercontent.com/{owner}/{repo}/main/update.json + /releases/latest 302 跳转解析
  *  3) 流式下载 APK + 实时进度 + ZIP 魔数与可选 SHA-256 校验
- *  4) 使用 Android 原生 PackageInstaller 会话安装（无需 FileProvider，兼容 Android 7–15 / targetSdk 35）
+ *  4) 使用只读 ContentProvider URI 交给系统安装器（兼容 Android 7–15 / targetSdk 35）
  */
 public final class AppUpdater {
+    public static final int REQUEST_INSTALLER = 4101;
 
     public static final String GITHUB_OWNER = "3206136467a";
     public static final String GITHUB_REPO = "mijia-ble-bulb";
@@ -481,7 +480,7 @@ public final class AppUpdater {
     }
 
     // ------------------------------------------------------------------
-    // 原生 PackageInstaller 安装（Android 7–15 / targetSdk 35）
+    // 使用只读 APK Provider 将私有缓存文件安全交给系统安装器。
     // ------------------------------------------------------------------
 
     public static boolean canRequestPackageInstalls(Context ctx) {
@@ -494,58 +493,32 @@ public final class AppUpdater {
                 Uri.parse("package:" + ctx.getPackageName()));
     }
 
-    public static void installApk(Context ctx, File apkFile) throws IOException {
+    public static void installApk(Activity activity, File apkFile) throws IOException {
         if (apkFile == null || !apkFile.isFile() || apkFile.length() <= 0) {
             throw new IOException("安装包文件不存在");
         }
-        Context appCtx = ctx.getApplicationContext();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(appCtx)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canRequestPackageInstalls(activity)) {
             throw new IOException("未授予本应用安装未知应用权限");
         }
-        PackageInstaller installer = appCtx.getPackageManager().getPackageInstaller();
-        PackageInstaller.SessionParams params =
-                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(appCtx.getPackageName());
-        params.setSize(apkFile.length());
-
-        int sessionId = installer.createSession(params);
-        PackageInstaller.Session session = null;
         try {
-            session = installer.openSession(sessionId);
-            OutputStream out = session.openWrite("blebulb_update.apk", 0, apkFile.length());
-            InputStream in = new BufferedInputStream(new FileInputStream(apkFile));
+            Uri apkUri = Uri.parse("content://" + activity.getPackageName()
+                    + ".updates/updates/" + Uri.encode(apkFile.getName()));
+            Intent install = new Intent("android.intent.action.INSTALL_PACKAGE");
+            install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            install.putExtra(Intent.EXTRA_RETURN_RESULT, true);
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            install.addCategory(Intent.CATEGORY_DEFAULT);
             try {
-                byte[] buf = new byte[32768];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                }
-                session.fsync(out);
-            } finally {
-                try { in.close(); } catch (Exception ignore) {}
-                try { out.close(); } catch (Exception ignore) {}
+                activity.startActivityForResult(install, REQUEST_INSTALLER);
+            } catch (Exception packageInstallUnavailable) {
+                install.setAction(Intent.ACTION_VIEW);
+                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivityForResult(install, REQUEST_INSTALLER);
             }
-
-            // 使用显式、可变 PendingIntent 接收 PackageInstaller 回填的确认 Intent。
-            // 用 FLAG_ONE_SHOT 避免系统重发 session 回调时重复启动安装确认页。
-            Intent cbIntent = new Intent(appCtx, UpdateInstallReceiver.class);
-            cbIntent.setAction(UpdateInstallReceiver.ACTION_INSTALL_RESULT);
-            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_ONE_SHOT;
-            if (Build.VERSION.SDK_INT >= 31) {
-                piFlags |= PendingIntent.FLAG_MUTABLE;
-            }
-            PendingIntent pi = PendingIntent.getBroadcast(appCtx, sessionId, cbIntent, piFlags);
-            session.commit(pi.getIntentSender());
-            Log.i(TAG, "PackageInstaller session committed id=" + sessionId);
-        } catch (IOException e) {
-            try {
-                installer.abandonSession(sessionId);
-            } catch (Exception ignore) {}
-            throw e;
-        } finally {
-            if (session != null) {
-                try { session.close(); } catch (Exception ignore) {}
-            }
+            Log.i(TAG, "Installer launched for " + apkFile.getName());
+        } catch (Exception e) {
+            throw new IOException("无法启动系统安装器：" + e.getMessage(), e);
         }
     }
 

@@ -8,7 +8,6 @@ import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -460,6 +459,12 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 }
                 Toast.makeText(this, "请允许“灯泡”安装未知应用后再继续更新", Toast.LENGTH_LONG).show();
             }
+            return;
+        }
+        if (requestCode == AppUpdater.REQUEST_INSTALLER && updateDialogStatusView != null) {
+            updateDialogStatusView.setText(resultCode == RESULT_OK
+                    ? "安装已完成。"
+                    : "安装未完成或已取消；可点“安装更新”重试。");
         }
     }
 
@@ -2512,36 +2517,18 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         }
         if (updateDialogStatusView != null) {
             updateDialogStatusView.setVisibility(View.VISIBLE);
-        updateDialogStatusView.setText("正在提交系统安装任务…");
+            updateDialogStatusView.setText("正在打开系统安装器…");
         }
-        io.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    AppUpdater.installApk(MainActivity.this, apkFile);
-                    trace("PackageInstaller session committed for " + apkFile.getName());
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (updateDialogStatusView != null) {
-                                updateDialogStatusView.setText("系统已接收安装任务。若没有出现安装确认页，请点下方“安装更新”重试；也可点“浏览器下载”后手动安装。");
-                            }
-                        }
-                    });
-                } catch (final Exception e) {
-                    trace("installApk failed: " + e);
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (updateDialogStatusView != null) {
-                                updateDialogStatusView.setText("安装任务提交失败：" + e.getMessage() + "。请检查“安装未知应用”权限后重试，或使用浏览器下载。");
-                            }
-                            Toast.makeText(MainActivity.this, "安装失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
-                        }
-                    });
-                }
+        try {
+            AppUpdater.installApk(this, apkFile);
+            trace("System installer opened for " + apkFile.getName());
+        } catch (final Exception e) {
+            trace("installApk failed: " + e);
+            if (updateDialogStatusView != null) {
+                updateDialogStatusView.setText("无法打开系统安装器：" + e.getMessage() + "。请检查“安装未知应用”权限后重试，或使用浏览器下载。");
             }
-        });
+            Toast.makeText(this, "安装失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void openUrlInBrowser(String url) {

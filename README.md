@@ -15,7 +15,7 @@
 - **GitHub 自动更新**
   - 启动时静默检查（可在「设置 -> 应用更新」中开关），也支持手动检查更新
   - 三层查询兜底：GitHub Releases REST API → 仓库 `raw` `update.json` → `/releases/latest` 302 重定向解析
-  - 流式下载实时进度 + APK 魔数与 **SHA-256 完整性校验** + Android 原生 `PackageInstaller` 会话无感调起更新（兼容 Android 7–15 / `targetSdk 35`）
+  - 流式下载实时进度 + APK 魔数与 **SHA-256 完整性校验**；校验通过后由只读 APK Provider 授权系统安装器读取，并由前台 Activity 通过 `startActivityForResult` 打开 `INSTALL_PACKAGE` 安装确认页（Android 8+ 需允许本应用安装未知应用）
 
 ## 通过 GitHub 推送更新（两种方式）
 
@@ -24,13 +24,13 @@
 ### 方式 1：本地一条命令推送（推荐）
 
 ```powershell
-pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes "修复 OTP 会话复用与强化更新包哈希校验"
+  pwsh -File scripts/publish-release.ps1 -VersionName 1.0.13 -VersionCode 14 -Notes "改用前台系统安装器流程"
 ```
 
 ### 方式 2：在 GitHub 网页直接点按钮推送
 
 1. 打开仓库 **Actions** → **Build & Publish Update** → 点击 **Run workflow**
-2. 填入新的 `version_name`（如 `1.0.8`）、递增的 `version_code`（如 `9`）和更新日志
+2. 填入新的 `version_name`、递增的 `version_code` 和更新日志
 3. 点击运行，等待约 30 秒发布完成，手机端打开 App 即可收到自动更新弹窗
 
 ## 本地构建（无需 Gradle）
@@ -49,15 +49,13 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 
 > 签名说明：正式发布密钥不会提交到 Git 仓库。本地签名可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASS` / `ANDROID_KEY_ALIAS` 或未入库的 `keystore.local.env` 配置；GitHub Actions 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASS`、`ANDROID_KEY_ALIAS`）注入同一密钥。
 
-## GitHub v1.0.12 发布记录
+## 本地构建 v1.0.13（安装流程调整）
 
-- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.12>
-- APK：[蓝牙灯泡_ble-bulb-1.0.12.apk](../蓝牙灯泡_ble-bulb-1.0.12.apk)；版本 `1.0.12`（versionCode `13`），大小 `140,410` 字节。
-- SHA-256：$h；GitHub CI 发布构建。
-- 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。
-- 安装任务提交后显示状态；Android 14+ 显式携带 PendingIntent 后台启动授权拉起系统确认页。
-- 更新器增加 GitHub Release/Raw 清单镜像回退；主源失败再尝试 ghproxy.net、gh-proxy.com，APK 镜像下载继续使用相同预期 SHA-256 校验。
-- 当前未真机安装/回归：ADB 无在线设备；历史 BLE 控灯验证仍有效。
+- 版本：`1.0.13`（versionCode `14`），APK 大小 `148,602` 字节。
+- SHA-256：`cf58c29fe06292b41a76addd80e668d2794fb5d730a7f5f7f10c700270378795`；本机签名证书与此前版本相同。
+- 参考用户提供的安装器实现：不再创建后台 `PackageInstaller` session，而是从 Activity 主线程启动系统 `INSTALL_PACKAGE`；APK 通过非导出、只读、按 URI 授权的 Provider 暴露。
+- 仍保留下载后 APK 魔数与清单 SHA-256 校验；未通过校验的 APK 不会被交给安装器。
+- 本版本尚未发布到 GitHub，且未在真机安装回归（当前 ADB 无在线设备）；历史 BLE 控灯验证仍有效。
 
 ## 项目源码
 
@@ -66,6 +64,3 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 ## 免责声明
 
 本项目仅用于个人智能家居设备本地控制与学习研究。
-
-
-

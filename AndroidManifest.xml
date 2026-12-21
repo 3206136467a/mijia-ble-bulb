@@ -46,8 +46,10 @@
             </intent-filter>
         </activity>
 
-        <receiver
-            android:name=".update.UpdateInstallReceiver"
-            android:exported="false" />
+        <provider
+            android:name=".update.UpdateApkProvider"
+            android:authorities="com.blebulb.app.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
