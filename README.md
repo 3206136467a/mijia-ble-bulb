@@ -24,13 +24,13 @@
 ### 方式 1：本地一条命令推送（推荐）
 
 ```powershell
-pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes "修复 OTP 会话复用与强化更新包哈希校验"
+pwsh -File scripts/publish-release.ps1 -VersionName 1.0.10 -VersionCode 11 -Notes "修复 OTP 会话复用与强化更新包哈希校验"
 ```
 
 ### 方式 2：在 GitHub 网页直接点按钮推送
 
 1. 打开仓库 **Actions** → **Build & Publish Update** → 点击 **Run workflow**
-2. 填入新的 `version_name`（如 `1.0.8`）、递增的 `version_code`（如 `9`）和更新日志
+2. 填入新的 `version_name`（如 `1.0.10`）、递增的 `version_code`（如 `11`）和更新日志
 3. 点击运行，等待约 30 秒发布完成，手机端打开 App 即可收到自动更新弹窗
 
 ## 本地构建（无需 Gradle）
@@ -49,11 +49,10 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 
 > 签名说明：正式发布密钥不会提交到 Git 仓库。本地签名可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASS` / `ANDROID_KEY_ALIAS` 或未入库的 `keystore.local.env` 配置；GitHub Actions 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASS`、`ANDROID_KEY_ALIAS`）注入同一密钥。
 
-## GitHub v1.0.8 发布记录
+## GitHub v1.0.10 发布记录
 
-- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.8>
-- APK：[蓝牙灯泡_ble-bulb-1.0.8.apk](../蓝牙灯泡_ble-bulb-1.0.8.apk)；版本 `1.0.8`（versionCode `9`），大小 `140,410` 字节。
-- SHA-256：`475eb61782cf21f095d5ab0dc6b9583196073a218d2db22d7a025cbcb68203d4`；GitHub CI 发布构建。
+- Release：发布成功后填写。
+- APK：版本 `1.0.10`（versionCode `11`）；最终文件名、大小及 SHA-256 以 CI 发布资产为准。
 - 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。
 - 本轮未真机安装/回归：ADB 当前无在线设备；历史 BLE 控灯验证仍有效。
 
