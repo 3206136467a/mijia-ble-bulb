@@ -1,0 +1,24 @@
+# Build intermediates & outputs
+build/
+out/
+*.apk
+*.ap_
+*.dex
+*.class
+*.jar
+
+# Signing keystores & local secrets (NEVER commit)
+*.keystore
+*.jks
+*.p12
+*.pem
+keystore.local.*
+*.env
+.env*
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

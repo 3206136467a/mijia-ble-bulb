@@ -1,0 +1,1234 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_container"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- 全屏动态环境光渐变背景（对齐米家 LightControl.Background） -->
+    <com.blebulb.app.ui.AmbientLightBackgroundView
+        android:id="@+id/ambient_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- ============================================================ -->
+    <!-- 主界面（严格对齐米家截图 1）                                   -->
+    <!-- ============================================================ -->
+    <LinearLayout
+        android:id="@+id/page_main"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- 顶部导航栏：左返回 + 居中灯泡/状态副标题 + 右三点菜单 -->
+        <LinearLayout
+            android:id="@+id/top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingTop="32dp">
+
+            <RelativeLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <com.blebulb.app.ui.MiIconView
+                    android:id="@+id/btn_back"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_alignParentStart="true"
+                    android:layout_centerVertical="true" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_centerInParent="true"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tv_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:text="@string/bulb_title"
+                        android:textColor="#FFFFFFFF"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:id="@+id/tv_subtitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:includeFontPadding="false"
+                        android:textColor="#C8FFFFFF"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <com.blebulb.app.ui.MiIconView
+                    android:id="@+id/btn_more"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_alignParentEnd="true"
+                    android:layout_centerVertical="true" />
+            </RelativeLayout>
+        </LinearLayout>
+
+        <!-- 主体卡片列表（打开色温调节弹窗时隐藏，露出上方环境光与顶栏，对齐截图 3） -->
+        <ScrollView
+            android:id="@+id/cards_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="18dp">
+
+                <!-- 1. 连接状态条（MeshBleConnect） -->
+                <LinearLayout
+                    android:id="@+id/card_conn"
+                    android:layout_width="match_parent"
+                    android:layout_height="62dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp">
+
+                    <com.blebulb.app.ui.MiIconView
+                        android:id="@+id/iv_conn_icon"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp" />
+
+                    <TextView
+                        android:id="@+id/tv_conn_text"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:singleLine="true"
+                        android:text="@string/conn_connecting"
+                        android:textColor="#FF2B8AFF"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:id="@+id/btn_conn_action"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_retry_pill"
+                        android:paddingStart="14dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="6dp"
+                        android:text="@string/retry"
+                        android:textColor="#FF64A8FF"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <!-- 2. 电源开关卡片 -->
+                <LinearLayout
+                    android:id="@+id/card_power"
+                    android:layout_width="match_parent"
+                    android:layout_height="84dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp">
+
+                    <com.blebulb.app.ui.MiIconView
+                        android:id="@+id/iv_power_icon"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp" />
+
+                    <TextView
+                        android:id="@+id/tv_power_label"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:text="@string/power_turn_on"
+                        android:textColor="#FFB5B5B5"
+                        android:textSize="16sp" />
+                </LinearLayout>
+
+                <!-- 3. 亮度卡片（无滑块胶囊进度条 SliderWithoutBlock） -->
+                <LinearLayout
+                    android:id="@+id/card_brightness"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical"
+                    android:paddingStart="18dp"
+                    android:paddingTop="18dp"
+                    android:paddingEnd="18dp"
+                    android:paddingBottom="22dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="20dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tv_br_label"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/brightness"
+                            android:textColor="#FFB5B5B5"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/tv_br_val"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="12dp"
+                            android:text="0%"
+                            android:textColor="#FF757575"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <com.blebulb.app.ui.CapsuleBrightnessSliderView
+                        android:id="@+id/slider_brightness"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp" />
+                </LinearLayout>
+
+                <!-- 4. 色温调节卡片 -->
+                <LinearLayout
+                    android:id="@+id/card_ct"
+                    android:layout_width="match_parent"
+                    android:layout_height="84dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp">
+
+                    <com.blebulb.app.ui.MiIconView
+                        android:id="@+id/iv_ct_icon"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="18dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tv_ct_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/color_temp_title"
+                            android:textColor="#FFB5B5B5"
+                            android:textSize="16sp" />
+
+                        <TextView
+                            android:id="@+id/tv_ct_sub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:text="@string/color_temp_unknown"
+                            android:textColor="#FF6E6E6E"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <com.blebulb.app.ui.MiIconView
+                        android:id="@+id/iv_ct_arrow"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp" />
+                </LinearLayout>
+
+                <!-- 5. 我的模式（4 个圆形预设，点击应用，再点/长按编辑） -->
+                <LinearLayout
+                    android:id="@+id/card_modes"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical"
+                    android:paddingStart="18dp"
+                    android:paddingTop="18dp"
+                    android:paddingEnd="18dp"
+                    android:paddingBottom="22dp">
+
+                    <TextView
+                        android:id="@+id/tv_modes_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="20dp"
+                        android:text="@string/my_modes"
+                        android:textColor="#FFB5B5B5"
+                        android:textSize="15sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <FrameLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1">
+
+                            <com.blebulb.app.ui.PresetCircleView
+                                android:id="@+id/preset_0"
+                                android:layout_width="54dp"
+                                android:layout_height="54dp"
+                                android:layout_gravity="center" />
+                        </FrameLayout>
+
+                        <FrameLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1">
+
+                            <com.blebulb.app.ui.PresetCircleView
+                                android:id="@+id/preset_1"
+                                android:layout_width="54dp"
+                                android:layout_height="54dp"
+                                android:layout_gravity="center" />
+                        </FrameLayout>
+
+                        <FrameLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1">
+
+                            <com.blebulb.app.ui.PresetCircleView
+                                android:id="@+id/preset_2"
+                                android:layout_width="54dp"
+                                android:layout_height="54dp"
+                                android:layout_gravity="center" />
+                        </FrameLayout>
+
+                        <FrameLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1">
+
+                            <com.blebulb.app.ui.PresetCircleView
+                                android:id="@+id/preset_3"
+                                android:layout_width="54dp"
+                                android:layout_height="54dp"
+                                android:layout_gravity="center" />
+                        </FrameLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 6. 底部组合卡片：定时 + 情景模式 -->
+                <LinearLayout
+                    android:id="@+id/card_bottom_group"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/row_timer"
+                        android:layout_width="match_parent"
+                        android:layout_height="78dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_timer_icon"
+                            android:layout_width="46dp"
+                            android:layout_height="46dp" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="18dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tv_timer_title"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/timer_title"
+                                android:textColor="#FFB5B5B5"
+                                android:textSize="16sp" />
+
+                            <TextView
+                                android:id="@+id/tv_timer_sub"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:textColor="#FFFFBC39"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
+                        </LinearLayout>
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_timer_arrow"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="82dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/row_scene"
+                        android:layout_width="match_parent"
+                        android:layout_height="78dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_scene_icon"
+                            android:layout_width="46dp"
+                            android:layout_height="46dp" />
+
+                        <TextView
+                            android:id="@+id/tv_scene_title"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="18dp"
+                            android:layout_weight="1"
+                            android:text="@string/scene_mode_title"
+                            android:textColor="#FFB5B5B5"
+                            android:textSize="16sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_scene_arrow"
+                            android:layout_width="18dp"
+                            android:layout_height="18dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 底部居中极简标识 -->
+                <com.blebulb.app.ui.MiIconView
+                    android:id="@+id/iv_mi_logo"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="6dp"
+                    android:alpha="0.55" />
+            </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- ============================================================ -->
+    <!-- 色温调节 / 编辑我的模式 底部弹窗（严格对齐米家截图 3）         -->
+    <!-- ============================================================ -->
+    <FrameLayout
+        android:id="@+id/overlay_ct_sheet"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <View
+            android:id="@+id/ct_sheet_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#00000000" />
+
+        <LinearLayout
+            android:id="@+id/ct_sheet_panel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="@drawable/bg_mi_sheet"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:paddingStart="24dp"
+            android:paddingTop="24dp"
+            android:paddingEnd="24dp"
+            android:paddingBottom="26dp">
+
+            <TextView
+                android:id="@+id/tv_sheet_ct_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/color_temp_title"
+                android:textColor="#FFF2F2F2"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_sheet_ct_sub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:layout_marginBottom="20dp"
+                android:gravity="center"
+                android:text="色温 4000k"
+                android:textColor="#FF8E8E8E"
+                android:textSize="13sp" />
+
+            <!-- 仅编辑「我的模式」时展开亮度条；普通色温调节时隐藏以严格对齐截图 3 -->
+            <LinearLayout
+                android:id="@+id/sheet_edit_br_wrap"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tv_sheet_br_sub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:gravity="center"
+                    android:text="亮度 50%"
+                    android:textColor="#FF8E8E8E"
+                    android:textSize="13sp" />
+
+                <com.blebulb.app.ui.CapsuleBrightnessSliderView
+                    android:id="@+id/sheet_slider_br"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp" />
+            </LinearLayout>
+
+            <com.blebulb.app.ui.ColorTempPadView
+                android:id="@+id/ct_pad"
+                android:layout_width="match_parent"
+                android:layout_height="310dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_ct_cancel"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginEnd="12dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_mi_pill_btn"
+                    android:gravity="center"
+                    android:text="@string/cancel"
+                    android:textColor="#FFB8B8B8"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/btn_ct_confirm"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_mi_pill_btn"
+                    android:gravity="center"
+                    android:text="@string/confirm"
+                    android:textColor="#FFE0862B"
+                    android:textSize="16sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- ============================================================ -->
+    <!-- 情景模式页（严格对齐米家截图 2：纯黑底 + 8 张橙金渐变卡片）     -->
+    <!-- ============================================================ -->
+    <LinearLayout
+        android:id="@+id/page_scenes"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/scenes_top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#FF0C0C0C"
+            android:orientation="vertical"
+            android:paddingTop="32dp">
+
+            <RelativeLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <com.blebulb.app.ui.MiIconView
+                    android:id="@+id/btn_scenes_back"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_alignParentStart="true"
+                    android:layout_centerVertical="true" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_centerInParent="true"
+                    android:includeFontPadding="false"
+                    android:text="@string/scene_mode_title"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="18sp" />
+            </RelativeLayout>
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/scenes_list"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="12dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="22dp" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- ============================================================ -->
+    <!-- 更多设置页（右上角 ⋮ 入口：延时关灯 / 凌动开关 / 默认状态 / 登录 / 日志） -->
+    <!-- ============================================================ -->
+    <LinearLayout
+        android:id="@+id/page_settings"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/settings_top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#FF0C0C0C"
+            android:orientation="vertical"
+            android:paddingTop="32dp">
+
+            <RelativeLayout
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <com.blebulb.app.ui.MiIconView
+                    android:id="@+id/btn_settings_back"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_alignParentStart="true"
+                    android:layout_centerVertical="true" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_centerInParent="true"
+                    android:includeFontPadding="false"
+                    android:text="@string/settings_title"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="18sp" />
+            </RelativeLayout>
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:overScrollMode="never"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="14dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="26dp">
+
+                <!-- 分组 1：官方灯光功能设置 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="功能设置"
+                    android:textColor="#FF7A7A7A"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical">
+
+                    <!-- 延时关灯 -->
+                    <LinearLayout
+                        android:id="@+id/set_row_delay"
+                        android:layout_width="match_parent"
+                        android:layout_height="62dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/delay_off_title"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/tv_set_delay_val"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text="未开启"
+                            android:textColor="#FF888888"
+                            android:textSize="13sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_delay_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <!-- 凌动™开关 -->
+                    <LinearLayout
+                        android:id="@+id/set_row_lingdong"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="66dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="12dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/lingdong_title"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:text="搭配凌动墙壁开关使用，关灯不离线"
+                                android:textColor="#FF7A7A7A"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <Switch
+                            android:id="@+id/sw_lingdong"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <!-- 默认状态（通电状态） -->
+                    <LinearLayout
+                        android:id="@+id/set_row_default_state"
+                        android:layout_width="match_parent"
+                        android:layout_height="62dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/default_state_title"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/tv_set_default_val"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text="待同步"
+                            android:textColor="#FF888888"
+                            android:textSize="13sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_default_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分组 2：设备与连接 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="设备与蓝牙"
+                    android:textColor="#FF7A7A7A"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/set_row_device"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="62dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="当前灯泡"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:id="@+id/tv_set_device"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="未选择设备"
+                                android:textColor="#FF888888"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_device_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_reconnect"
+                        android:layout_width="match_parent"
+                        android:layout_height="58dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="重新直连蓝牙灯泡"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/tv_set_conn_state"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text="未连接"
+                            android:textColor="#FF888888"
+                            android:textSize="13sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_reconnect_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_scan"
+                        android:layout_width="match_parent"
+                        android:layout_height="58dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="扫描附近蓝牙设备"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_scan_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分组 3：账号与登录 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="小米账号与诊断"
+                    android:textColor="#FF7A7A7A"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/set_row_account"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="62dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="小米账号登录（密码 / 短信 / 扫码）"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:id="@+id/tv_set_account"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="未登录"
+                                android:textColor="#FF888888"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_account_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_refresh_cloud"
+                        android:layout_width="match_parent"
+                        android:layout_height="58dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="重新拉取云端设备与密钥"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_refresh_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_diag"
+                        android:layout_width="match_parent"
+                        android:layout_height="58dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="16dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="通信日志与设备详情"
+                            android:textColor="#FFF0F0F0"
+                            android:textSize="15sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_diag_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- 分组 4：应用更新（GitHub Releases 自动更新） -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="应用更新"
+                    android:textColor="#FF7A7A7A"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_mi_card"
+                    android:orientation="vertical">
+
+                    <LinearLayout
+                        android:id="@+id/set_row_check_update"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="62dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="检查更新"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:id="@+id/tv_set_version"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="当前版本 v1.0.0"
+                                android:textColor="#FF888888"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tv_set_update_badge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text="检查"
+                            android:textColor="#FF888888"
+                            android:textSize="13sp" />
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_update_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_auto_update"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="66dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="12dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="启动时自动检查更新"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:text="从 GitHub Releases 检测并推送新版本"
+                                android:textColor="#FF7A7A7A"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <Switch
+                            android:id="@+id/sw_auto_update"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1px"
+                        android:layout_marginStart="18dp"
+                        android:layout_marginEnd="18dp"
+                        android:background="#FF252525" />
+
+                    <LinearLayout
+                        android:id="@+id/set_row_github"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="62dp"
+                        android:orientation="horizontal"
+                        android:paddingStart="18dp"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="GitHub 项目仓库"
+                                android:textColor="#FFF0F0F0"
+                                android:textSize="15sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="3206136467a/mijia-ble-bulb"
+                                android:textColor="#FF888888"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <com.blebulb.app.ui.MiIconView
+                            android:id="@+id/iv_set_github_arrow"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
+</FrameLayout>

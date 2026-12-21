@@ -1,0 +1,226 @@
+name: Build & Publish Update
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '新版本号（如 1.0.2，不带 v 前缀；留空则读取 build.cfg）'
+        required: false
+        default: ''
+      version_code:
+        description: '新版本整数代号（递增，如 3；留空则读取 build.cfg）'
+        required: false
+        default: ''
+      changelog:
+        description: '更新日志（显示在 App 内自动更新弹窗中）'
+        required: false
+        default: '功能优化与稳定性改进'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android SDK build-tools & platform
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          HAS_BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+          HAS_PLAT="$(find "$SDK/platforms" -maxdepth 2 -name android.jar 2>/dev/null | grep -E 'android-(34|35|36)/android\.jar$' | head -n 1 || true)"
+          if [[ -z "$HAS_BT" || -z "$HAS_PLAT" ]]; then
+            SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$SDKMGR" ]]; then
+              SDKMGR="$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+            fi
+            set +o pipefail
+            yes | "$SDKMGR" --sdk_root="$SDK" "build-tools;35.0.0" "platforms;android-34" >/dev/null
+            RC=${PIPESTATUS[1]}
+            set -o pipefail
+            if [[ "$RC" -ne 0 ]]; then exit "$RC"; fi
+          fi
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_VER_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VER_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_CHANGELOG: ${{ github.event.inputs.changelog }}
+        run: |
+          CFG_VER_NAME="$(grep -E '^version_name=' build.cfg | cut -d'=' -f2- | tr -d '\r' | xargs)"
+          CFG_VER_CODE="$(grep -E '^version_code=' build.cfg | cut -d'=' -f2- | tr -d '\r' | xargs)"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            VER_NAME="${INPUT_VER_NAME:-$CFG_VER_NAME}"
+            VER_CODE="${INPUT_VER_CODE:-$CFG_VER_CODE}"
+            TAG_NAME="v${VER_NAME#v}"
+            CHANGELOG="${INPUT_CHANGELOG:-功能优化与稳定性改进}"
+            if [[ -n "$INPUT_VER_NAME" ]]; then
+              sed -i "s/^version_name=.*/version_name=${VER_NAME#v}/" build.cfg
+            fi
+            if [[ -n "$INPUT_VER_CODE" ]]; then
+              sed -i "s/^version_code=.*/version_code=${VER_CODE}/" build.cfg
+            fi
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VER_NAME="${TAG_NAME#v}"
+            VER_CODE="${CFG_VER_CODE}"
+            # 优先使用 annotated tag 说明，其次使用最近提交说明
+            TAG_MSG="$(git for-each-ref "refs/tags/${TAG_NAME}" --format='%(contents)' | sed '/^$/d' || true)"
+            if [[ -n "$TAG_MSG" ]]; then
+              CHANGELOG="$TAG_MSG"
+            else
+              CHANGELOG="$(git log -1 --pretty=%B)"
+            fi
+          fi
+
+          VER_NAME="${VER_NAME#v}"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "changelog<<EOF_CHANGELOG"
+            echo "${CHANGELOG}"
+            echo "EOF_CHANGELOG"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Decode signing keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "${KS_B64}" ]]; then
+            echo "ERROR: Missing secret ANDROID_KEYSTORE_BASE64 (would break in-place signature compatibility)" >&2
+            exit 1
+          fi
+          printf '%s' "${KS_B64}" | base64 -d > /tmp/blebulb.keystore
+          ls -la /tmp/blebulb.keystore
+
+      - name: Build & Sign APK
+        id: build
+        env:
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          ANDROID_KEYSTORE_PATH: /tmp/blebulb.keystore
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          chmod +x scripts/build.sh
+          bash scripts/build.sh
+          APK_NAME="ble-bulb-${VERSION_NAME}.apk"
+          APK_PATH="out/${APK_NAME}"
+          SHA256="$(sha256sum "${APK_PATH}" | awk '{print $1}')"
+          SIZE="$(stat -c%s "${APK_PATH}")"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "published_at=${PUBLISHED_AT}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+          CHANGELOG: ${{ steps.meta.outputs.changelog }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          APK_SIZE: ${{ steps.build.outputs.apk_size }}
+        run: |
+          python3 - <<'PY'
+          import os
+          body = (
+              os.environ["CHANGELOG"].strip()
+              + "\n\n---\n"
+              + f'- versionCode: {os.environ["VER_CODE"]}\n'
+              + f'- 包大小: {os.environ["APK_SIZE"]} bytes\n'
+              + f'- SHA-256: {os.environ["SHA256"]}\n'
+          )
+          with open("/tmp/release_notes.md", "w", encoding="utf-8") as f:
+              f.write(body)
+          PY
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git diff --quiet build.cfg; then
+              git add build.cfg
+              git commit -m "chore: bump version to ${TAG_NAME} [skip ci]"
+              git push origin HEAD:main
+            fi
+            git tag -f "${TAG_NAME}" HEAD
+            git push -f origin "refs/tags/${TAG_NAME}"
+          fi
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" "${APK_PATH}" out/SHA256SUMS.txt --clobber
+            gh release edit "${TAG_NAME}" --title "灯泡 ${TAG_NAME}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "${TAG_NAME}" "${APK_PATH}" out/SHA256SUMS.txt \
+              --title "灯泡 ${TAG_NAME}" \
+              --notes-file /tmp/release_notes.md
+          fi
+
+      - name: Sync fallback update.json on main
+        env:
+          REPO: ${{ github.repository }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+          CHANGELOG: ${{ steps.meta.outputs.changelog }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_SIZE: ${{ steps.build.outputs.apk_size }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          PUBLISHED_AT: ${{ steps.build.outputs.published_at }}
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          python3 - <<'PY'
+          import json, os
+          repo = os.environ["REPO"]
+          tag = os.environ["TAG_NAME"]
+          apk_name = os.environ["APK_NAME"]
+          manifest = {
+              "tag_name": tag,
+              "version_name": os.environ["VER_NAME"],
+              "version_code": int(os.environ["VER_CODE"]),
+              "title": f"灯泡 {tag}",
+              "changelog": os.environ["CHANGELOG"].strip(),
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "apk_name": apk_name,
+              "apk_url": f"https://github.com/{repo}/releases/download/{tag}/{apk_name}",
+              "apk_size": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["SHA256"],
+              "published_at": os.environ["PUBLISHED_AT"]
+          }
+          with open("update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ -n "$(git status --porcelain update.json)" ]]; then
+            git add update.json
+            git commit -m "chore: sync update.json for ${TAG_NAME} [skip ci]"
+            git push origin main
+          fi
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f /tmp/blebulb.keystore
