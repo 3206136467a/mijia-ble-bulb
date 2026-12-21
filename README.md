@@ -52,8 +52,8 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 ## GitHub v1.0.12 发布记录
 
 - Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.12>
-- APK：[蓝牙灯泡_ble-bulb-1.0.12.apk](../蓝牙灯泡_ble-bulb-1.0.12.apk)；版本 `1.0.12`（versionCode `13`），大小以 GitHub CI 构建为准。
-- SHA-256：以 GitHub CI 发布资产为准。
+- APK：[蓝牙灯泡_ble-bulb-1.0.12.apk](../蓝牙灯泡_ble-bulb-1.0.12.apk)；版本 `1.0.12`（versionCode `13`），大小 `140,410` 字节。
+- SHA-256：$h；GitHub CI 发布构建。
 - 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。
 - 安装任务提交后显示状态；Android 14+ 显式携带 PendingIntent 后台启动授权拉起系统确认页。
 - 更新器增加 GitHub Release/Raw 清单镜像回退；主源失败再尝试 ghproxy.net、gh-proxy.com，APK 镜像下载继续使用相同预期 SHA-256 校验。
@@ -66,5 +66,6 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 ## 免责声明
 
 本项目仅用于个人智能家居设备本地控制与学习研究。
+
 
 
