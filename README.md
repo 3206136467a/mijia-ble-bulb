@@ -49,12 +49,13 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 
 > 签名说明：正式发布密钥不会提交到 Git 仓库。本地签名可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASS` / `ANDROID_KEY_ALIAS` 或未入库的 `keystore.local.env` 配置；GitHub Actions 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASS`、`ANDROID_KEY_ALIAS`）注入同一密钥。
 
-## 本次本地构建记录
+## GitHub v1.0.8 发布记录
 
-- APK：版本 `1.0.8`（versionCode `9`）；文件大小和 SHA-256 以最终发布构建记录为准。
-- 更新器现要求清单提供格式有效且匹配的 SHA-256，否则拒绝安装。GitHub Actions Release 会生成 APK、哈希并更新 `update.json`。
-- 签名证书 SHA-256：`fbb61aefa72fb1e5d3a657e88c377e5de0b34e3273956ea687374f2d65eb765c`；已执行 `apksigner verify` 与 `zipalign -c`。
-- 当前 ADB 没有在线设备（无线调试已关闭），本轮未重新安装真机；历史 BLE 控灯验证仍有效，本轮新增 OTP/图形验证码与更新器哈希严格校验改动尚未完成真机回归。
+- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.8>
+- APK：[蓝牙灯泡_ble-bulb-1.0.8.apk](../蓝牙灯泡_ble-bulb-1.0.8.apk)；版本 `1.0.8`（versionCode `9`），大小 `140,410` 字节。
+- SHA-256：`475eb61782cf21f095d5ab0dc6b9583196073a218d2db22d7a025cbcb68203d4`；GitHub CI 发布构建。
+- 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。
+- 本轮未真机安装/回归：ADB 当前无在线设备；历史 BLE 控灯验证仍有效。
 
 ## 项目源码
 
