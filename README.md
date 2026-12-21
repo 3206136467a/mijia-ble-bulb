@@ -49,12 +49,12 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 
 > 签名说明：正式发布密钥不会提交到 Git 仓库。本地签名可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASS` / `ANDROID_KEY_ALIAS` 或未入库的 `keystore.local.env` 配置；GitHub Actions 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASS`、`ANDROID_KEY_ALIAS`）注入同一密钥。
 
-## GitHub v1.0.10 发布记录
+## GitHub v1.0.11 发布记录
 
-- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.10>
-- APK：[蓝牙灯泡_ble-bulb-1.0.10.apk](../蓝牙灯泡_ble-bulb-1.0.10.apk)；版本 `1.0.10`（versionCode `11`），大小 `140,410` 字节。
-- SHA-256：`a9d2b2a3bd08490cf55b1cc7b2b8f6d5f0a83ba9e26592b56d14858062051db6`；GitHub CI 发布构建。
-- 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。
+- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.11>
+- APK：[蓝牙灯泡_ble-bulb-1.0.11.apk](../蓝牙灯泡_ble-bulb-1.0.11.apk)；版本 `1.0.11`（versionCode `12`），大小 `140,410` 字节。
+- SHA-256：`912d8c8721bb053a9e0ba82f13cbed5a4df7f035a9cdc3c9534d7e9096667f43`；GitHub CI 发布构建。
+- 更新器要求清单提供有效且匹配的 SHA-256，否则拒绝安装。`n- 安装任务提交后显示状态；Android 14+ 显式携带 PendingIntent 后台启动授权拉起系统确认页。
 - 当前未真机安装/回归：ADB 无在线设备；历史 BLE 控灯验证仍有效。
 
 ## 项目源码
@@ -64,5 +64,6 @@ pwsh -File scripts/publish-release.ps1 -VersionName 1.0.8 -VersionCode 9 -Notes 
 ## 免责声明
 
 本项目仅用于个人智能家居设备本地控制与学习研究。
+
 
 
