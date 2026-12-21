@@ -1,13 +1,13 @@
 {
-  "published_at": "2026-12-21T07:35:55Z",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.5",
-  "sha256": "e317a8004a6a117d0e27d38919d64cdcfd910551672af3aec325d9769eced00e",
-  "title": "灯泡 v1.0.5",
+  "published_at": "2026-12-21T07:37:24Z",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.6",
+  "sha256": "cb10b5456fe3ce93869d8776dc562c62a5bd6e03cd3770fe13e8947cc42ba5ed",
+  "title": "灯泡 v1.0.6",
   "apk_size": 140410,
-  "apk_name": "ble-bulb-1.0.5.apk",
-  "version_name": "1.0.5",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.5/ble-bulb-1.0.5.apk",
-  "changelog": "修复 PackageInstaller 安装确认界面未显示：现由 BroadcastReceiver 直接启动 Android 系统确认页，避免 Activity 对话框拦截。",
-  "version_code": 6,
-  "tag_name": "v1.0.5"
+  "apk_name": "ble-bulb-1.0.6.apk",
+  "version_name": "1.0.6",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.6/ble-bulb-1.0.6.apk",
+  "changelog": "自动更新修复的后续测试构建。",
+  "version_code": 7,
+  "tag_name": "v1.0.6"
 }
