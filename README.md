@@ -49,13 +49,14 @@
 
 > 签名说明：正式发布密钥不会提交到 Git 仓库。本地签名可通过环境变量 `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASS` / `ANDROID_KEY_ALIAS` 或未入库的 `keystore.local.env` 配置；GitHub Actions 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASS`、`ANDROID_KEY_ALIAS`）注入同一密钥。
 
-## 本地构建 v1.0.13（安装流程调整）
+## v1.0.13 发布记录（安装流程调整）
 
-- 版本：`1.0.13`（versionCode `14`），APK 大小 `148,602` 字节。
-- SHA-256：`cf58c29fe06292b41a76addd80e668d2794fb5d730a7f5f7f10c700270378795`；本机签名证书与此前版本相同。
+- Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.13>
+- 版本：`1.0.13`（versionCode `14`），CI APK 大小 `140,410` 字节；SHA-256：`98eefd8c5a9eda4413288a848ceaf8e1810063af83672051a270d1dd18af48d0`。
+- 本机独立重建包大小 `148,602` 字节（SHA-256 `cf58c29fe06292b41a76addd80e668d2794fb5d730a7f5f7f10c700270378795`）；交付目录以 CI 发布资产为准，使下载包与 `update.json` 哈希相符。
 - 参考用户提供的安装器实现：不再创建后台 `PackageInstaller` session，而是从 Activity 主线程启动系统 `INSTALL_PACKAGE`；APK 通过非导出、只读、按 URI 授权的 Provider 暴露。
 - 仍保留下载后 APK 魔数与清单 SHA-256 校验；未通过校验的 APK 不会被交给安装器。
-- 本版本尚未发布到 GitHub，且未在真机安装回归（当前 ADB 无在线设备）；历史 BLE 控灯验证仍有效。
+- GitHub Actions 已成功构建并发布；当前 ADB 无在线设备，未做本轮真机安装回归；历史 BLE 控灯验证仍有效。
 
 ## 项目源码
 
