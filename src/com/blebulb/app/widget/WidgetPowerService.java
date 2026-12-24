@@ -438,5 +438,7 @@ public final class WidgetPowerService extends Service implements BleBulbManager.
         }
     }
 
+    @Override public void onMiotBleWriteDispatched(String tag) { }
+
     @Override public void onMiotSpecNotify(byte[] data) { }
 }

@@ -31,6 +31,7 @@ public class Fe95MiotClient {
         /** mi.miot.ble 0102 通知订阅完成后回调 */
         void onMiotBleReady();
         void onMiotBleNotify(byte[] data);
+        void onMiotBleWriteDispatched(String tag);
         /** FE95 001b 通知：MIoT Spec v2 数据通道（sessionKey AES-CCM 加密） */
         void onMiotSpecNotify(byte[] data);
     }
@@ -110,9 +111,25 @@ public class Fe95MiotClient {
         enqueue(new Op(cMiotWrite, data, null, "miotble"));
     }
 
-    public void writeMiotBle(byte[] data) {
-        if (cMiotWrite == null) { cb.onFe95Error("无 miot-ble 写特征"); return; }
+    public boolean writeMiotBle(byte[] data) {
+        if (cMiotWrite == null || data == null || gatt == null) { cb.onFe95Error("无 miot-ble 写特征"); return false; }
         enqueue(new Op(cMiotWrite, data, null, "miotble"));
+        return true;
+    }
+
+    public boolean writeMiotBle(byte[] data, String tag) {
+        if (cMiotWrite == null || data == null || gatt == null) { cb.onFe95Error("无 miot-ble 写特征"); return false; }
+        enqueue(new Op(cMiotWrite, data, null, tag == null ? "miotble" : tag));
+        return true;
+    }
+
+    public void cancelPendingMiotBle(String tag) {
+        if (tag == null) return;
+        java.util.Iterator<Op> it = queue.iterator();
+        while (it.hasNext()) {
+            Op op = it.next();
+            if (op.chr == cMiotWrite && tag.equals(op.what)) it.remove();
+        }
     }
 
     // 串行队列
@@ -264,6 +281,8 @@ public class Fe95MiotClient {
                 if (!ok) {
                     busy = false;
                     cb.onFe95Error("FE95 写失败 " + op.what);
+                } else if (op.chr == cMiotWrite) {
+                    cb.onMiotBleWriteDispatched(op.what);
                 }
             }
         } catch (Exception e) {

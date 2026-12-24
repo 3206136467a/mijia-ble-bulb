@@ -7,9 +7,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- GitHub 自动更新：调起系统安装器更新 APK（Android 8+） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- 用户点击桌面组件时，允许 BLE 控制在前台服务中持续到命令发送完成 -->
+    <!-- 桌面组件命令与离家倒计时续期使用 BLE 前台服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 蓝牙（Android 11 及以下） -->
     <uses-permission android:name="android.permission.BLUETOOTH"
@@ -64,6 +66,11 @@
 
         <service
             android:name=".widget.WidgetPowerService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".automation.AwayMonitorService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 

@@ -283,16 +283,18 @@ public class BleBulbManager {
     }
 
     public void disconnect() {
-        if (gatt != null) {
+        BluetoothGatt old = gatt;
+        // Invalidate first: late callbacks must not clear a newer login/session.
+        gatt = null;
+        if (old != null) {
             try {
-                gatt.disconnect();
+                old.disconnect();
             } catch (Exception ignore) {
             }
             try {
-                gatt.close();
+                old.close();
             } catch (Exception ignore) {
             }
-            gatt = null;
         }
         txChar = null;
         rxChar = null;
@@ -324,7 +326,43 @@ public class BleBulbManager {
         this.meshBridge = bridge;
     }
 
+    private void dispatchGatt(final BluetoothGatt source, final Runnable event) {
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (source != gatt) return;
+                event.run();
+            }
+        });
+    }
+
+    // All owners, crypto counters and FE95 operation queues run on the main looper.
     private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+        @Override public void onConnectionStateChange(final BluetoothGatt g, final int status, final int state) {
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onConnectionStateChange(g, status, state); } });
+        }
+        @Override public void onServicesDiscovered(final BluetoothGatt g, final int status) {
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onServicesDiscovered(g, status); } });
+        }
+        @Override public void onCharacteristicWrite(final BluetoothGatt g, final BluetoothGattCharacteristic c, final int status) {
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onCharacteristicWrite(g, c, status); } });
+        }
+        @Override public void onCharacteristicChanged(final BluetoothGatt g, final BluetoothGattCharacteristic c) {
+            final byte[] value = c.getValue() == null ? null : c.getValue().clone();
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onCharacteristicChanged(g, c, value); } });
+        }
+        @Override public void onCharacteristicChanged(final BluetoothGatt g, final BluetoothGattCharacteristic c, byte[] value) {
+            final byte[] copy = value == null ? null : value.clone();
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onCharacteristicChanged(g, c, copy); } });
+        }
+        @Override public void onDescriptorWrite(final BluetoothGatt g, final BluetoothGattDescriptor d, final int status) {
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onDescriptorWrite(g, d, status); } });
+        }
+        @Override public void onMtuChanged(final BluetoothGatt g, final int mtu, final int status) {
+            dispatchGatt(g, new Runnable() { @Override public void run() { gattEvents.onMtuChanged(g, mtu, status); } });
+        }
+    };
+
+    private final BluetoothGattCallback gattEvents = new BluetoothGattCallback() {
 
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {

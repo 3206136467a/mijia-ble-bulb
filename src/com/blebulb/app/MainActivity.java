@@ -4,9 +4,12 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.ClipboardManager;
 import android.content.DialogInterface;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -35,6 +38,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.NumberPicker;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -51,6 +55,9 @@ import com.blebulb.app.mesh.MeshNode;
 import com.blebulb.app.mesh.MeshStack;
 import com.blebulb.app.mesh.MiotMeshControl;
 import com.blebulb.app.mesh.MiotMeshLogin;
+import com.blebulb.app.automation.AwayMonitorService;
+import com.blebulb.app.automation.AwaySettings;
+import com.blebulb.app.automation.AwayTimer;
 import com.blebulb.app.ui.AmbientLightBackgroundView;
 import com.blebulb.app.ui.CapsuleBrightnessSliderView;
 import com.blebulb.app.ui.ColorTempPadView;
@@ -191,7 +198,17 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private TextView tvSetVersion, tvSetUpdateBadge;
     private Switch swLingdong;
     private Switch swAutoUpdate;
+    private Switch swAwayMonitor;
+    private Switch swAwayMain;
+    private TextView tvAwayStatus, tvAwaySummary;
     private boolean updatingSettingsUi = false;
+    private boolean awayTakeoverPending = false;
+    private boolean awayServiceArmed = false;
+    private int awayMinutes = 3;
+    private String awayTimerTarget = "";
+    private AwayTimer awayTimer;
+    private BroadcastReceiver awayReceiver;
+    private boolean awayReceiverRegistered;
 
     // GitHub 自动更新状态与弹窗引用
     private AppUpdater.ReleaseInfo latestRelease;
@@ -343,6 +360,18 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         }
     };
 
+    private final Runnable awayTick = new Runnable() {
+        @Override public void run() {
+            if (awayTimer != null && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
+                awayTimer.tick(android.os.SystemClock.elapsedRealtime());
+            }
+            if (activityReady) {
+                updateAwaySettingsUi();
+                main.postDelayed(this, 1000L);
+            }
+        }
+    };
+
     private final Runnable autoUpdateCheckTask = new Runnable() {
         @Override
         public void run() {
@@ -399,6 +428,58 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         if (restored) {
             trace("restored saved session, devices=" + cloudLabels.size());
         }
+        awayMinutes = AwaySettings.minutes(this);
+        awayTimerTarget = AwaySettings.mac(this);
+        awayTimer = new AwayTimer(new AwayTimer.Driver() {
+            @Override public boolean queue(boolean power, int value, String tag) {
+                return enqueueAwayTimerCommand(power, value, tag);
+            }
+            @Override public void discard(String tag) { discardAwayTimerCommand(tag); }
+            @Override public void status(String message) {
+                AwaySettings.status(MainActivity.this, message);
+                renderSettingsUi();
+            }
+            @Override public void confirmed(int minutes) {
+                AwaySettings.confirmed(MainActivity.this);
+                if (minutes == 0 && AwaySettings.cancelling(MainActivity.this)) {
+                    AwaySettings.markCancelled(MainActivity.this);
+                    if (!AwaySettings.enabled(MainActivity.this)) {
+                        AwaySettings.cancelled(MainActivity.this);
+                        AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_NONE);
+                        awayTakeoverPending = false;
+                        awayServiceArmed = false;
+                        startAwayService(AwayMonitorService.ACTION_STOP);
+                        updateAwaySettingsUi();
+                        return;
+                    }
+                    if (awayTakeoverPending) {
+                        awayTakeoverPending = false;
+                        AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
+                        awayServiceArmed = false;
+                        updateAwaySettingsUi();
+                        if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()) {
+                            connectSelectedBulb();
+                        }
+                    }
+                } else {
+                    AwaySettings.status(MainActivity.this, minutes > 0
+                            ? "已回读确认灯泡倒计时；后台续期仍可能受省电影响"
+                            : "已确认灯泡倒计时关闭；等待下次开灯");
+                }
+                renderSettingsUi();
+            }
+            @Override public void reconnect() {
+                if (!activityReady || !AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) return;
+                if (ble != null) ble.disconnect();
+                main.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (activityReady && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
+                            connectSelectedBulb();
+                        }
+                    }
+                }, 500L);
+            }
+        });
 
         if (!ble.isSupported()) {
             Toast.makeText(this, R.string.ble_unavailable, Toast.LENGTH_LONG).show();
@@ -422,7 +503,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             connState = CONN_CONNECTING;
             renderMainUi(false);
             renderSettingsUi();
-            main.postDelayed(new Runnable() {
+            if (!AwaySettings.OWNER_SERVICE.equals(AwaySettings.owner(this))
+                    && !AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) main.postDelayed(new Runnable() {
                 @Override
                 public void run() {
                     connectSelectedBulb();
@@ -434,6 +516,17 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             main.postDelayed(autoUpdateCheckTask, 2200L);
         }
         activityReady = true;
+        registerAwayReceiver();
+        updateAwaySettingsUi();
+        if (AwaySettings.hasWork(this) && AwaySettings.OWNER_NONE.equals(AwaySettings.owner(this))) {
+            AwaySettings.owner(this, AwaySettings.OWNER_ACTIVITY);
+            startAwayService(AwayMonitorService.ACTION_ARM);
+        }
+        main.removeCallbacks(awayTick);
+        main.post(awayTick);
+        if (AwaySettings.hasWork(this) && AwaySettings.OWNER_SERVICE.equals(AwaySettings.owner(this))) {
+            requestActivityTakeover();
+        }
         if (pendingWidgetPower >= 0 && hasAllPermissions()) {
             if (bleDirectReady()) dispatchWidgetPower();
             else if (connState != CONN_CONNECTING) connectSelectedBulb();
@@ -481,6 +574,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     @Override
     protected void onResume() {
         super.onResume();
+        if (activityReady && AwaySettings.hasWork(this)
+                && AwaySettings.OWNER_SERVICE.equals(AwaySettings.owner(this))) requestActivityTakeover();
         if (pendingWidgetPower >= 0 && meshKeysReady && !currentLtmk.isEmpty()
                 && hasAllPermissions() && ble.isEnabled()
                 && connState != CONN_CONNECTING) {
@@ -492,6 +587,19 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             pendingInstallPermApkFile = null;
             triggerApkInstall(apk);
         }
+    }
+
+    @Override
+    protected void onStop() {
+        if (AwaySettings.hasWork(this) && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(this))) {
+            AwaySettings.owner(this, AwaySettings.OWNER_PENDING);
+            main.removeCallbacks(awayTick);
+            if (ble != null) ble.disconnect();
+            if (awayTimer != null) awayTimer.connected(false);
+            miotBleReady = false;
+            startAwayService(AwayMonitorService.ACTION_BACKGROUND);
+        }
+        super.onStop();
     }
 
     @Override
@@ -540,6 +648,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             ble.disconnect();
         }
         if (node != null) node.close();
+        unregisterAwayReceiver();
         super.onDestroy();
     }
 
@@ -741,6 +850,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         tvSetUpdateBadge = findViewById(R.id.tv_set_update_badge);
         swLingdong = findViewById(R.id.sw_lingdong);
         swAutoUpdate = findViewById(R.id.sw_auto_update);
+        swAwayMonitor = findViewById(R.id.sw_away_monitor);
+        swAwayMain = findViewById(R.id.sw_away_main);
+        tvAwayStatus = findViewById(R.id.tv_away_status);
+        tvAwaySummary = findViewById(R.id.tv_away_summary);
 
         setChevronIcon(R.id.iv_set_delay_arrow);
         setChevronIcon(R.id.iv_set_default_arrow);
@@ -1042,6 +1155,23 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             @Override
             public void onClick(View v) {
                 showDelayOffDialog();
+            }
+        });
+        findViewById(R.id.set_row_away_monitor).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showAwayMonitorDialog(); }
+        });
+        CompoundButton.OnCheckedChangeListener awayListener = new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton button, boolean checked) {
+                if (updatingSettingsUi) return;
+                if (checked) showAwayMonitorDialog();
+                else disableAwayMonitor();
+            }
+        };
+        swAwayMonitor.setOnCheckedChangeListener(awayListener);
+        swAwayMain.setOnCheckedChangeListener(awayListener);
+        findViewById(R.id.row_away).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (swAwayMain != null) swAwayMain.setChecked(!swAwayMain.isChecked());
             }
         });
         swLingdong.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -1510,6 +1640,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             swAutoUpdate.setChecked(AppUpdater.isAutoCheckEnabled(this));
         }
         updatingSettingsUi = false;
+        updateAwaySettingsUi();
 
         if (!devPowerupKnown) {
             tvSetDefaultVal.setText(bleDirectReady() ? "读取中…" : "连接后同步");
@@ -1566,6 +1697,226 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 tvSetUpdateBadge.setTextColor(0xFF888888);
             }
         }
+    }
+
+    private void updateAwaySettingsUi() {
+        if (swAwayMonitor == null && swAwayMain == null && tvAwayStatus == null && tvAwaySummary == null) return;
+        boolean enabled = AwaySettings.enabled(this);
+        updatingSettingsUi = true;
+        if (swAwayMonitor != null) swAwayMonitor.setChecked(enabled);
+        if (swAwayMain != null) swAwayMain.setChecked(enabled);
+        updatingSettingsUi = false;
+        String status = AwaySettings.status(this);
+        if (AwaySettings.hasWork(this)) {
+            long confirmed = AwaySettings.confirmedAt(this);
+            String last = confirmed == 0 ? "尚无回读确认" : "最后确认 "
+                    + new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(confirmed));
+            status = AwaySettings.minutes(this) + " 分钟 · " + last + " · " + status;
+        }
+        if (tvAwayStatus != null) tvAwayStatus.setText(status);
+        if (tvAwaySummary != null) {
+            if (AwaySettings.cancelling(this)) tvAwaySummary.setText("正在确认取消；未确认前灯泡倒计时可能仍有效");
+            else if (enabled) tvAwaySummary.setText(AwaySettings.minutes(this) + " 分钟延时 · " + AwaySettings.status(this));
+            else tvAwaySummary.setText("关闭");
+        }
+    }
+
+    private void showAwayMonitorDialog() {
+        if (!bleDirectReady() || !AwaySettings.OWNER_NONE.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "请先让当前灯泡 BLE 连接就绪，再启用离家关灯", Toast.LENGTH_LONG).show();
+            revertAwaySwitch();
+            return;
+        }
+        if (!meshKeysReady || currentLtmk == null || currentLtmk.length() != 64) {
+            Toast.makeText(this, "请先登录或导入灯泡密钥", Toast.LENGTH_LONG).show();
+            revertAwaySwitch();
+            return;
+        }
+        final String mac = selectedDeviceMac();
+        if (mac == null || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")) {
+            Toast.makeText(this, "请先选择一个有 BLE MAC 的灯泡", Toast.LENGTH_LONG).show();
+            revertAwaySwitch();
+            return;
+        }
+        final NumberPicker picker = new NumberPicker(this);
+        picker.setMinValue(2);
+        picker.setMaxValue(10);
+        picker.setValue(Math.max(2, Math.min(10, awayMinutes)));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), dp(2));
+        TextView note = new TextView(this);
+        note.setText("固定绑定当前灯泡。App 前台连接时每30秒写入并回读灯泡自身倒计时；进入后台前先启动前台服务再交接连接。任何续期失败都可能让灯泡按最后一次倒计时关灯。Android Doze/OEM 仍可能暂停服务。默认延时3分钟，范围2–10分钟。\n\n灯泡：" + mac);
+        note.setTextColor(0xFFAAAAAA);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        box.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(picker, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("离家关灯（尽力续期）")
+                .setView(box)
+                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { revertAwaySwitch(); }
+                })
+                .setPositiveButton("启用", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        awayMinutes = picker.getValue();
+                        try {
+                            AwaySettings.enable(MainActivity.this, mac, currentLtmk, awayMinutes);
+                        } catch (RuntimeException e) {
+                            Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
+                            revertAwaySwitch();
+                            return;
+                        }
+                        awayTimerTarget = mac;
+                        awayTimer.configure(true, false, awayMinutes);
+                        awayTimer.connected(true);
+                        AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
+                        startAwayService(AwayMonitorService.ACTION_ARM);
+                        updateAwaySettingsUi();
+                    }
+                }).show();
+    }
+
+    private void disableAwayMonitor() {
+        if (!AwaySettings.hasWork(this)) { revertAwaySwitch(); return; }
+        AwaySettings.disable(this);
+        awayTimerTarget = AwaySettings.mac(this);
+        if (AwaySettings.OWNER_SERVICE.equals(AwaySettings.owner(this))) {
+            awayTakeoverPending = true;
+            AwaySettings.owner(this, AwaySettings.OWNER_PENDING);
+            startAwayService(AwayMonitorService.ACTION_PREPARE);
+        } else if (awayTimer != null && bleDirectReady() && AwaySettings.matches(this, selectedDeviceMac())) {
+            awayTakeoverPending = false;
+            purgeAwayTimerCommands();
+            awayTimer.configure(false, true, AwaySettings.minutes(this));
+            awayTimer.connected(true);
+        } else {
+            awayTakeoverPending = true;
+            AwaySettings.status(this, "续期已停止；取消未确认，灯泡仍可能按原倒计时关闭");
+            AwaySettings.owner(this, AwaySettings.OWNER_PENDING);
+            startAwayService(AwayMonitorService.ACTION_PREPARE);
+        }
+        updateAwaySettingsUi();
+    }
+
+    private void revertAwaySwitch() {
+        if (swAwayMonitor != null) {
+            updatingSettingsUi = true;
+            swAwayMonitor.setChecked(AwaySettings.enabled(this));
+            updatingSettingsUi = false;
+        }
+    }
+
+    private void connectStateForAway() {
+        connState = CONN_DISCONNECTED;
+        renderMainUi(false);
+        renderSettingsUi();
+    }
+
+    private void startAwayService(String action) {
+        Intent intent = new Intent(this, AwayMonitorService.class).setAction(action);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+            else startService(intent);
+            awayServiceArmed = true;
+        } catch (RuntimeException e) {
+            awayServiceArmed = false;
+            AwaySettings.status(this, "前台服务启动失败；设备倒计时可能仍有效");
+            updateAwaySettingsUi();
+        }
+    }
+
+    private void requestActivityTakeover() {
+        if (awayTakeoverPending || !AwaySettings.hasWork(this)) return;
+        awayTakeoverPending = true;
+        awayTimerTarget = AwaySettings.mac(this);
+        startAwayService(AwayMonitorService.ACTION_PREPARE);
+    }
+
+    private void registerAwayReceiver() {
+        if (awayReceiverRegistered) return;
+        awayReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String action = intent == null ? "" : intent.getAction();
+                if (AwayMonitorService.ACTION_OWNER_READY.equals(action)) {
+                    AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
+                    awayTakeoverPending = false;
+                    renderSettingsUi();
+                    if (AwaySettings.cancelling(MainActivity.this)) {
+                        startAwayService(AwayMonitorService.ACTION_CONFIGURE);
+                    } else if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()) {
+                        connectSelectedBulb();
+                    }
+                } else if (AwayMonitorService.ACTION_RELEASED.equals(action)) {
+                    awayTakeoverPending = false;
+                    awayServiceArmed = false;
+                    AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_NONE);
+                    renderSettingsUi();
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(AwayMonitorService.ACTION_OWNER_READY);
+        filter.addAction(AwayMonitorService.ACTION_RELEASED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(awayReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(awayReceiver, filter);
+        awayReceiverRegistered = true;
+    }
+
+    private void unregisterAwayReceiver() {
+        if (!awayReceiverRegistered || awayReceiver == null) return;
+        try { unregisterReceiver(awayReceiver); } catch (RuntimeException ignore) { }
+        awayReceiverRegistered = false;
+    }
+
+    private boolean enqueueAwayTimerCommand(boolean power, int value, String tag) {
+        if (Looper.myLooper() != Looper.getMainLooper() || !bleDirectReady() || ctl == null || fe95 == null
+                || tag == null || !tag.startsWith("away:")
+                || !AwaySettings.matches(this, selectedDeviceMac())) return false;
+        byte[] plain;
+        String what;
+        if (power) {
+            plain = value < 0 ? ctl.buildYglcGetOn() : ctl.buildYglcSetOn(value == 1);
+            what = value < 0 ? "离家计时器GET开关" : "离家计时器SET开关=" + value;
+        } else {
+            plain = value < 0 ? ctl.buildYglcGetDelayOff() : ctl.buildYglcSetDelayOff(value);
+            what = value < 0 ? "离家计时器GET延时" : "离家计时器SET延时=" + value;
+        }
+        Iterator<BleCmd> it = bleCmdQueue.iterator();
+        while (it.hasNext()) if (tag.equals(it.next().key)) it.remove();
+        fe95.cancelPendingMiotBle(tag);
+        bleCmdQueue.addFirst(new BleCmd(tag, plain, what));
+        pumpBleCmd(bleSessionGen);
+        return true;
+    }
+
+    private void discardAwayTimerCommand(final String tag) {
+        if (tag == null) return;
+        Runnable discard = new Runnable() {
+            @Override public void run() {
+                Iterator<BleCmd> it = bleCmdQueue.iterator();
+                while (it.hasNext()) if (tag.equals(it.next().key)) it.remove();
+                if (fe95 != null) fe95.cancelPendingMiotBle(tag);
+                pumpBleCmd(bleSessionGen);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) discard.run(); else main.post(discard);
+    }
+
+    private void purgeAwayTimerCommands() {
+        Runnable purge = new Runnable() {
+            @Override public void run() {
+                ArrayList<String> tags = new ArrayList<String>();
+                Iterator<BleCmd> it = bleCmdQueue.iterator();
+                while (it.hasNext()) {
+                    String key = it.next().key;
+                    if (key.startsWith("away:")) { tags.add(key); it.remove(); }
+                }
+                if (fe95 != null) for (String tag : tags) fe95.cancelPendingMiotBle(tag);
+                pumpBleCmd(bleSessionGen);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) purge.run(); else main.post(purge);
     }
 
     private String displayDeviceName() {
@@ -1853,6 +2204,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showDevicePickerDialog() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "离家关灯正在运行或等待取消确认，暂不能切换灯泡", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (cloudLabels.isEmpty()) {
             Toast.makeText(this, "尚无云端灯泡列表，请先登录小米账号", Toast.LENGTH_SHORT).show();
             showLoginDialog();
@@ -1876,6 +2231,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showLoginDialog() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "请先关闭离家关灯并确认原灯泡倒计时已取消，再登录或刷新密钥", Toast.LENGTH_LONG).show();
+            return;
+        }
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = createDarkSheetContainer();
         scroll.addView(root);
@@ -2005,6 +2364,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showBleScanDialog() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "离家关灯仍绑定原灯泡；请先取消并确认原倒计时", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!meshKeysReady) {
             Toast.makeText(this, R.string.need_login_first, Toast.LENGTH_SHORT).show();
             return;
@@ -2842,6 +3205,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void connectSelectedBulb() {
+        String owner = AwaySettings.owner(this);
+        if (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner)) {
+            return;
+        }
         if (!meshKeysReady || currentLtmk.isEmpty()) {
             connState = CONN_NEED_LOGIN;
             renderMainUi(false);
@@ -2861,6 +3228,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             return;
         }
         String mac = selectedDeviceMac();
+        if (AwaySettings.enabled(this) && (!AwaySettings.matches(this, mac)
+                || !AwaySettings.key(this).equalsIgnoreCase(currentLtmk))) {
+            Toast.makeText(this, "离家关灯已绑定固定灯泡；请先关闭该功能并确认取消，再切换设备或密钥", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (mac.isEmpty()) {
             if (localKeyMode) {
                 Toast.makeText(this, "请扫描并选择灯泡蓝牙设备", Toast.LENGTH_SHORT).show();
@@ -3019,6 +3391,14 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                         connState = CONN_CONNECTED;
                         renderMainUi(true);
                         renderSettingsUi();
+                        if (awayTimer != null && AwaySettings.hasWork(MainActivity.this)
+                                && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))
+                                && AwaySettings.matches(MainActivity.this, selectedDeviceMac())
+                                && AwaySettings.key(MainActivity.this).equalsIgnoreCase(currentLtmk)) {
+                            awayTimer.configure(AwaySettings.enabled(MainActivity.this),
+                                    AwaySettings.cancelling(MainActivity.this), AwaySettings.minutes(MainActivity.this));
+                            awayTimer.connected(true);
+                        }
                         dispatchWidgetPower();
                         requestAllYglcState();
                     }
@@ -3028,6 +3408,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             @Override
             public void onMiotBleNotify(byte[] data) {
                 onYglcNotify(data);
+            }
+
+            @Override
+            public void onMiotBleWriteDispatched(String tag) {
+                if (awayTimer != null) awayTimer.dispatched(tag, android.os.SystemClock.elapsedRealtime());
             }
 
             @Override
@@ -3117,7 +3502,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         else if ("set:2:3".equals(cmd.key)) queuedSetCt = false;
         byte[] enc = ctl.buildEncryptedFrame(cmd.plain);
         trace("ble tx " + cmd.what + " plain=" + MiotMeshControl.hex(cmd.plain));
-        fe95.writeMiotBle(enc);
+        fe95.writeMiotBle(enc, cmd.key);
         bleCmdCooling = true;
         main.postDelayed(new Runnable() {
             @Override
@@ -3141,6 +3526,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void sendPowerCommand(boolean on) {
+        if (bleDirectReady() && awayTimer != null && AwaySettings.enabled(this)
+                && AwaySettings.matches(this, selectedDeviceMac())
+                && awayTimer.requestPower(on, android.os.SystemClock.elapsedRealtime())) return;
         isOn = on;
         devOn = on ? 1 : 0;
         renderMainUi(true);
@@ -3238,6 +3626,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    if (awayTimer != null) {
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (st.siid == 2 && st.piid == 1) awayTimer.power(st.value, now);
+                        else if (st.siid == 3 && st.piid == 3) awayTimer.timer(st.value, now);
+                    }
                     renderMainUi(true);
                     renderSettingsUi();
                     if (overlayCtSheet.getVisibility() == View.VISIBLE && editingPresetIndex < 0 && !draggingTemp
@@ -3388,6 +3781,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void startPasswordLogin() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (dlgEtUser == null || dlgEtPass == null) return;
         final String user = dlgEtUser.getText().toString().trim();
         final String pass = dlgEtPass.getText().toString();
@@ -3586,6 +3983,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void otpVerify() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (dlgEtOtp == null) return;
         final String code = dlgEtOtp.getText().toString().trim();
         if (code.isEmpty()) {
@@ -3615,6 +4016,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void startQrLogin() {
+        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
+            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
+            return;
+        }
         loginSeq++;
         final int mySeq = loginSeq;
         loggingIn = true;
@@ -3800,6 +4205,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     private void selectCloudDevice(int index) {
         if (index < 0 || index >= cloudAddrs.size()) return;
+        if (AwaySettings.hasWork(this) && index != selectedIndex) {
+            Toast.makeText(this, "离家关灯仍绑定原灯泡；请先确认关闭并取消原倒计时", Toast.LENGTH_LONG).show();
+            return;
+        }
         selectedIndex = index;
         selectedDst = cloudAddrs.get(index);
         selectedModel = index < cloudLabels.size() ? cloudLabels.get(index) : "";
@@ -3819,6 +4228,10 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     /** 导入已有 gatt_ltmk；只保存 64 位密钥和设备描述，不把原始 JSON 写入日志。 */
     private void importLocalLtmk(Uri uri) {
+        if (AwaySettings.hasWork(this)) {
+            Toast.makeText(this, "请先关闭离家关灯并确认原灯泡倒计时已取消", Toast.LENGTH_LONG).show();
+            return;
+        }
         try {
             InputStream is = getContentResolver().openInputStream(uri);
             if (is == null) throw new Exception("无法读取选择的文件");
