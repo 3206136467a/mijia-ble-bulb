@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.16",
-  "version_name": "1.0.16",
-  "version_code": 17,
-  "title": "灯泡 v1.0.16",
-  "changelog": "release: v1.0.16 background widget BLE control",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.16",
-  "apk_name": "ble-bulb-1.0.16.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.16/ble-bulb-1.0.16.apk",
-  "apk_size": 148988,
-  "sha256": "46b44fcc26596eec7344043e447d57c46abb929bf228ee901a65462ddce7dec9",
-  "published_at": "2026-12-21T15:25:58Z"
+  "tag_name": "v1.0.17",
+  "version_name": "1.0.17",
+  "version_code": 18,
+  "title": "灯泡 v1.0.17",
+  "changelog": "release: v1.0.17 away timer renewal",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.17",
+  "apk_name": "ble-bulb-1.0.17.apk",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.17/ble-bulb-1.0.17.apk",
+  "apk_size": 165372,
+  "sha256": "7db27b846de1355d4c3dd24b7ac5b9d3bca99895bd3e977b55ae38daf9fdbd24",
+  "published_at": "2026-12-24T06:32:03Z"
 }
