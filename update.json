@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.17",
-  "version_name": "1.0.17",
-  "version_code": 18,
-  "title": "灯泡 v1.0.17",
-  "changelog": "release: v1.0.17 away timer renewal",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.17",
-  "apk_name": "ble-bulb-1.0.17.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.17/ble-bulb-1.0.17.apk",
-  "apk_size": 165372,
-  "sha256": "7db27b846de1355d4c3dd24b7ac5b9d3bca99895bd3e977b55ae38daf9fdbd24",
-  "published_at": "2026-12-24T06:32:03Z"
+  "tag_name": "v1.0.18",
+  "version_name": "1.0.18",
+  "version_code": 19,
+  "title": "灯泡 v1.0.18",
+  "changelog": "release: v1.0.18 connection ladder\n- Add ble/ConnectionPolicy ladder: direct 6s -> single-MAC targeted scan 2s -> reconnect with refreshed GATT cache 10s (same 18s total budget)\n- Wire MainActivity + BleBulbManager to the ladder (timeout, GATT disconnect, onError); suppress transient disconnect noise during stage advance\n- build.ps1: ASCII temp mirrors for aapt2/d8 on Chinese/space paths (Windows)\n- Add ConnectionPolicySelfTest; JVM self-tests PASS=23 / PASS=6, AwayTimer OK\n- Real-device install/BLE test NOT run (ADB offline, no phone online)",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.18",
+  "apk_name": "ble-bulb-1.0.18.apk",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.18/ble-bulb-1.0.18.apk",
+  "apk_size": 177660,
+  "sha256": "521f1be8bc31790b4cc76c7bfe3e0f628f5ccb91aea0c5e2c32263642b296eca",
+  "published_at": "2026-12-25T13:47:39Z"
 }
