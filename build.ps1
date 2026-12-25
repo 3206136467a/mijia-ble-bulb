@@ -137,7 +137,11 @@ Get-ChildItem $resDir -File -Recurse | Where-Object { $_.Extension -ne '.md' } |
     New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
     Copy-Item $_.FullName $target -Force
 }
-& (Join-Path $bt 'aapt2.exe') compile --dir $resSource -o (Join-Path $flatDir 'res.zip')
+# aapt2 (Win32, ANSI path API) 打不开含中文/空格的 --dir 路径；先镜像到纯 ASCII 临时路径再编译。
+$aaptDir = Join-Path ([System.IO.Path]::GetTempPath()) 'bulb-aapt2-res'
+if (Test-Path $aaptDir) { Remove-Item $aaptDir -Recurse -Force }
+Copy-Item $resSource $aaptDir -Recurse -Force
+& (Join-Path $bt 'aapt2.exe') compile --dir $aaptDir -o (Join-Path $flatDir 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile 失败' }
 
 Write-Host '== aapt2 link =='
@@ -158,15 +162,25 @@ $javaFiles += $rJava
 if ($LASTEXITCODE -ne 0) { throw 'javac 失败' }
 
 # 3) d8 -> classes.dex（逐个 .class 传入 @argfile）
+# d8 / R8 在 Windows 上用 ANSI 解析路径，含中文的工程路径会变成 '?' 直接抛
+# InvalidPathException；这里把 classes 与输出镜像到纯 ASCII 的临时目录再 dex。
 Write-Host '== d8 =='
 $dexOut = Join-Path $OutDir 'classes.dex'
 Remove-Item (Join-Path $OutDir '*.dex') -Force -ErrorAction SilentlyContinue
-$classFiles = Get-ChildItem $cls -Recurse -Filter '*.class' | ForEach-Object { $_.FullName }
-$argFile = Join-Path $proj 'build\d8_args.txt'
-Set-Content $argFile -Value (@('--release', '--min-api', $minSdk, '--lib', $plat, '--output', $OutDir) + $classFiles) -Encoding ASCII
+$d8Root = Join-Path ([System.IO.Path]::GetTempPath()) 'bulb-d8'
+if (Test-Path $d8Root) { Remove-Item $d8Root -Recurse -Force }
+$d8Cls = Join-Path $d8Root 'classes'
+$d8Out = Join-Path $d8Root 'out'
+New-Item -ItemType Directory -Path $d8Cls -Force | Out-Null
+New-Item -ItemType Directory -Path $d8Out -Force | Out-Null
+Copy-Item (Join-Path $cls '*') $d8Cls -Recurse -Force
+$classFiles = Get-ChildItem $d8Cls -Recurse -Filter '*.class' | ForEach-Object { $_.FullName }
+$argFile = Join-Path $d8Root 'd8_args.txt'
+Set-Content $argFile -Value (@('--release', '--min-api', $minSdk, '--lib', $plat, '--output', $d8Out) + $classFiles) -Encoding ASCII
 & (Join-Path $bt 'd8.bat') "@$argFile"
 if ($LASTEXITCODE -ne 0) { throw 'd8 失败' }
-if (-not (Test-Path $dexOut)) { throw 'd8 未产出 classes.dex' }
+if (-not (Test-Path (Join-Path $d8Out 'classes.dex'))) { throw 'd8 未产出 classes.dex' }
+Copy-Item (Join-Path $d8Out 'classes.dex') $dexOut -Force
 
 # 4) 打包 classes.dex 进入 APK
 Write-Host '== add classes.dex =='

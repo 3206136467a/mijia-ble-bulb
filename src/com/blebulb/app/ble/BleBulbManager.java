@@ -18,21 +18,23 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelUuid;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * BLE 灯泡连接与指令发送。
+ * BLE 灯泡连接、定向扫描与指令发送。
  *
- * 自动识别常见透传服务/特征：
- *   服务优先顺序：0000ffe0-... , 0000ffe5-... , 0000fff0-... , 00001800/1801 保留
- *   写入特征：优先可写(WRITE_NO_RESPONSE/WRITE)的 ffe1 / fff2 / fff1 / fff3
- *   通知特征：0000ffe1 / 0000fff1 / 0000ffe2（连接后开启 notify）
+ * 优化点：
+ * - 支持按单个目标 MAC 进行低延迟定向扫描（刷新系统地址类型缓存并确认灯泡在线广播）
+ * - 支持直接用扫描到的 BluetoothDevice 建连，以及恢复阶段 best-effort GATT cache refresh
+ * - 严格检查 onConnectionStateChange status != GATT_SUCCESS，避免对异常 GATT 调用 discoverServices
+ * - 在 MeshBridge 中直接透传拷贝后的 notify payload 与断开 status，消除 API 33+ setValue 竞争
  */
 public class BleBulbManager {
 
@@ -43,6 +45,11 @@ public class BleBulbManager {
         void onDisconnected();
         void onError(String message);
         void onLog(String line);
+    }
+
+    public interface TargetedScanCallback {
+        void onFound(BluetoothDevice device, int rssi);
+        void onFallback(String reason);
     }
 
     public static final class DeviceInfo {
@@ -76,6 +83,18 @@ public class BleBulbManager {
     private BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
     private ScanCallback scanCallback;
+
+    private ScanCallback targetedScanCallback;
+    private TargetedScanCallback targetedListener;
+    private String targetedMac = "";
+    private final Runnable targetedScanTimeout = new Runnable() {
+        @Override
+        public void run() {
+            TargetedScanCallback cb = targetedListener;
+            stopTargetedScan();
+            if (cb != null) cb.onFallback("scan_timeout");
+        }
+    };
 
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic txChar;
@@ -151,7 +170,7 @@ public class BleBulbManager {
     };
 
     // ------------------------------------------------------------------
-    // 扫描
+    // 常规扫描（设置页设备列表）
     // ------------------------------------------------------------------
 
     public void startScan() {
@@ -211,7 +230,6 @@ public class BleBulbManager {
                 DeviceInfo old = found.get(addr);
                 DeviceInfo info = new DeviceInfo(name.isEmpty() ? "(未命名设备)" : name, addr, rssi);
                 found.put(addr, info);
-                // 名称变化或首次出现才上报
                 if (old == null || !old.name.equals(info.name)) {
                     listener.onDeviceFound(info);
                 }
@@ -251,38 +269,196 @@ public class BleBulbManager {
     }
 
     // ------------------------------------------------------------------
+    // 定向单 MAC 快速扫描（用于建连失败后的恢复，刷新系统 BLE 缓存）
+    // ------------------------------------------------------------------
+
+    public void startTargetedScan(String mac, long timeoutMs, final TargetedScanCallback cb) {
+        stopTargetedScan();
+        if (cb == null) return;
+        if (adapter == null || !adapter.isEnabled()) {
+            cb.onFallback("ble_off");
+            return;
+        }
+        if (mac == null) {
+            cb.onFallback("bad_mac");
+            return;
+        }
+        final String upper = mac.trim().toUpperCase(Locale.US);
+        if (!upper.matches("[0-9A-F]{2}(:[0-9A-F]{2}){5}")) {
+            cb.onFallback("bad_mac");
+            return;
+        }
+        BluetoothLeScanner leScanner = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                ? adapter.getBluetoothLeScanner() : null;
+        if (leScanner == null) {
+            cb.onFallback("scan_error");
+            return;
+        }
+        scanner = leScanner;
+        targetedMac = upper;
+        targetedListener = cb;
+
+        List<ScanFilter> filters = new ArrayList<>();
+        try {
+            filters.add(new ScanFilter.Builder().setDeviceAddress(upper).build());
+        } catch (IllegalArgumentException e) {
+            stopTargetedScan();
+            cb.onFallback("bad_mac");
+            return;
+        }
+        ScanSettings.Builder sb = new ScanSettings.Builder();
+        sb.setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            sb.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE);
+            sb.setNumOfMatches(ScanSettings.MATCH_NUM_ONE_ADVERTISEMENT);
+        }
+
+        final ScanCallback[] selfRef = new ScanCallback[1];
+        final ScanCallback callback = new ScanCallback() {
+            @Override
+            public void onScanResult(int callbackType, final ScanResult result) {
+                if (result == null || result.getDevice() == null) return;
+                final BluetoothDevice dev = result.getDevice();
+                final int rssi = result.getRssi();
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (targetedScanCallback != selfRef[0]) return;
+                        String addr = dev.getAddress();
+                        if (addr != null && upper.equalsIgnoreCase(addr)) {
+                            TargetedScanCallback targetCb = targetedListener;
+                            stopTargetedScan();
+                            log("定向扫描命中 " + upper + " rssi=" + rssi);
+                            if (targetCb != null) targetCb.onFound(dev, rssi);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onScanFailed(final int errorCode) {
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (targetedScanCallback != selfRef[0]) return;
+                        TargetedScanCallback targetCb = targetedListener;
+                        stopTargetedScan();
+                        log("定向扫描失败 errorCode=" + errorCode);
+                        if (targetCb != null) targetCb.onFallback("scan_error");
+                    }
+                });
+            }
+        };
+        selfRef[0] = callback;
+        targetedScanCallback = callback;
+
+        try {
+            leScanner.startScan(filters, sb.build(), callback);
+            log("定向扫描 " + upper + " (" + timeoutMs + "ms)...");
+            main.removeCallbacks(targetedScanTimeout);
+            main.postDelayed(targetedScanTimeout, Math.max(500L, timeoutMs));
+        } catch (SecurityException se) {
+            stopTargetedScan();
+            log("无蓝牙扫描权限，回退直连");
+            cb.onFallback("no_scan_perm");
+        } catch (RuntimeException e) {
+            stopTargetedScan();
+            log("定向扫描异常: " + e.getClass().getSimpleName());
+            cb.onFallback("scan_error");
+        }
+    }
+
+    public void stopTargetedScan() {
+        main.removeCallbacks(targetedScanTimeout);
+        ScanCallback cb = targetedScanCallback;
+        targetedScanCallback = null;
+        targetedListener = null;
+        targetedMac = "";
+        if (cb != null && scanner != null) {
+            try {
+                scanner.stopScan(cb);
+            } catch (Exception ignore) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 连接
     // ------------------------------------------------------------------
 
     public void connect(String address) {
+        connect(address, false);
+    }
+
+    public void connect(String address, boolean refreshCache) {
         if (adapter == null) return;
         if (!adapter.isEnabled()) {
             listener.onError("蓝牙未开启");
             return;
         }
-        stopScan();
-        disconnect();
-
+        if (address == null) {
+            listener.onError("无效地址");
+            return;
+        }
+        String upper = address.trim().toUpperCase(Locale.US);
         BluetoothDevice dev;
         try {
-            dev = adapter.getRemoteDevice(address);
+            dev = adapter.getRemoteDevice(upper);
         } catch (Exception e) {
             listener.onError("无效地址: " + address);
             return;
         }
+        connectDevice(dev, refreshCache);
+    }
 
-        log("连接 " + address + " ...");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            gatt = dev.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
-        } else {
-            gatt = dev.connectGatt(appContext, false, gattCallback);
+    public void connectDevice(BluetoothDevice dev, boolean refreshCache) {
+        if (adapter == null || dev == null) return;
+        if (!adapter.isEnabled()) {
+            listener.onError("蓝牙未开启");
+            return;
         }
+        stopScan();
+        stopTargetedScan();
+        disconnect();
+
+        log("连接 " + dev.getAddress() + (refreshCache ? " (refresh)" : "") + " ...");
+        BluetoothGatt created;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                created = dev.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                created = dev.connectGatt(appContext, false, gattCallback);
+            }
+        } catch (SecurityException se) {
+            listener.onError("缺少蓝牙连接权限");
+            return;
+        }
+        gatt = created;
         if (gatt == null) {
             listener.onError("connectGatt 返回 null");
+            return;
+        }
+        if (refreshCache) {
+            refreshGattCache(gatt);
+        }
+    }
+
+    /** Best-effort 清理 Android GATT 服务缓存（仅在恢复重试阶段调用）。 */
+    public boolean refreshGattCache(BluetoothGatt g) {
+        if (g == null) return false;
+        try {
+            Method m = g.getClass().getMethod("refresh");
+            Object r = m.invoke(g);
+            boolean ok = r instanceof Boolean && ((Boolean) r).booleanValue();
+            log("gatt.refresh() ok=" + ok);
+            return ok;
+        } catch (Throwable ignore) {
+            return false;
         }
     }
 
     public void disconnect() {
+        stopTargetedScan();
         BluetoothGatt old = gatt;
         // Invalidate first: late callbacks must not clear a newer login/session.
         gatt = null;
@@ -309,15 +485,23 @@ public class BleBulbManager {
         }
     }
 
-    /** Mesh 桥：BleBulbManager 把 GATT 生命周期与收发转发给 MeshNode。 */
+    /** Mesh 桥：BleBulbManager 把 GATT 生命周期与收发转发给上层协议引擎。 */
     public interface MeshBridge {
-        void onMeshGattConnected(android.bluetooth.BluetoothGatt g);
-        void onMeshServicesDiscovered(android.bluetooth.BluetoothGatt g, int status);
-        void onMeshCharacteristicChanged(android.bluetooth.BluetoothGatt g, android.bluetooth.BluetoothGattCharacteristic c);
-        void onMeshDescriptorWrite(android.bluetooth.BluetoothGatt g, android.bluetooth.BluetoothGattDescriptor d, int status);
-        void onMeshCharacteristicWrite(android.bluetooth.BluetoothGatt g, android.bluetooth.BluetoothGattCharacteristic c, int status);
-        void onMeshMtuChanged(android.bluetooth.BluetoothGatt g, int mtu, int status);
+        void onMeshGattConnected(BluetoothGatt g);
+        void onMeshServicesDiscovered(BluetoothGatt g, int status);
+        void onMeshCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c);
+        void onMeshDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status);
+        void onMeshCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int status);
+        void onMeshMtuChanged(BluetoothGatt g, int mtu, int status);
         void onMeshDisconnected();
+
+        /** 兼容旧实现的带 status 版本：默认转调无参版本。 */
+        default void onMeshDisconnected(int status) { onMeshDisconnected(); }
+
+        /** 带已拷贝 payload 的版本：默认回落到特征自带的 value。 */
+        default void onMeshCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
+            onMeshCharacteristicChanged(g, c);
+        }
     }
 
     private MeshBridge meshBridge;
@@ -367,13 +551,18 @@ public class BleBulbManager {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             log("连接状态变化 status=" + status + " newState=" + newState);
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
+            if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                 if (meshBridge != null) {
                     meshBridge.onMeshGattConnected(g);
                     try {
-                        g.discoverServices();
+                        boolean ok = g.discoverServices();
+                        if (!ok) {
+                            log("discoverServices 返回 false");
+                            closeBrokenGatt(g, -1);
+                        }
                     } catch (SecurityException e) {
                         listener.onError("缺少蓝牙连接权限");
+                        closeBrokenGatt(g, -1);
                     }
                     return;
                 }
@@ -383,19 +572,28 @@ public class BleBulbManager {
                 } catch (SecurityException e) {
                     listener.onError("缺少蓝牙连接权限");
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                boolean wasConnected = connected != null;
-                connected = null;
-                txChar = null;
-                rxChar = null;
-                try {
-                    g.close();
-                } catch (Exception ignore) {
-                }
-                if (gatt == g) gatt = null;
-                if (meshBridge != null) meshBridge.onMeshDisconnected();
-                if (wasConnected) listener.onDisconnected();
+            } else {
+                // Both STATE_DISCONNECTED and abnormal status != GATT_SUCCESS terminate this attempt cleanly.
+                closeBrokenGatt(g, status);
             }
+        }
+
+        private void closeBrokenGatt(BluetoothGatt g, int status) {
+            boolean wasConnected = connected != null;
+            connected = null;
+            txChar = null;
+            rxChar = null;
+            try {
+                g.disconnect();
+            } catch (Exception ignore) {
+            }
+            try {
+                g.close();
+            } catch (Exception ignore) {
+            }
+            if (gatt == g) gatt = null;
+            if (meshBridge != null) meshBridge.onMeshDisconnected(status);
+            if (wasConnected) listener.onDisconnected();
         }
 
         @Override
@@ -429,22 +627,20 @@ public class BleBulbManager {
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
+            byte[] val = c == null ? null : c.getValue();
             if (meshBridge != null) {
-                meshBridge.onMeshCharacteristicChanged(g, c);
+                meshBridge.onMeshCharacteristicChanged(g, c, val);
                 return;
             }
-            log("通知 " + BulbProtocol.hex(c.getValue()));
+            log("通知 " + BulbProtocol.hex(val));
         }
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-            // API 33+ 的新回调
             if (meshBridge != null) {
-                if (c != null && value != null) c.setValue(value);
-                meshBridge.onMeshCharacteristicChanged(g, c);
+                meshBridge.onMeshCharacteristicChanged(g, c, value);
                 return;
             }
-            if (c != null && value != null) c.setValue(value);
             log("通知 " + BulbProtocol.hex(value));
         }
 
@@ -477,7 +673,6 @@ public class BleBulbManager {
         List<BluetoothGattService> svcs = g.getServices();
         if (svcs == null) svcs = new ArrayList<>();
 
-        // 1) 按优先级匹配服务
         for (UUID wanted : SERVICE_PRIORITY) {
             for (BluetoothGattService s : svcs) {
                 if (s == null || !wanted.equals(s.getUuid())) continue;
@@ -490,7 +685,6 @@ public class BleBulbManager {
             if (bestWrite != null) break;
         }
 
-        // 2) 兜底：任意服务中找可写特征
         if (bestWrite == null) {
             for (BluetoothGattService s : svcs) {
                 if (s == null) continue;
@@ -505,7 +699,7 @@ public class BleBulbManager {
 
         if (bestWrite == null || bestSvc == null) {
             log("未找到可写控制特征");
-            listener.onError("protocol"); // 特殊标记：无控制通道
+            listener.onError("protocol");
             try {
                 g.disconnect();
             } catch (Exception ignore) {
@@ -514,7 +708,6 @@ public class BleBulbManager {
         }
 
         txChar = bestWrite;
-        // 找通知特征（与写特征同服务优先）
         rxChar = findNotify(bestSvc, txChar);
         writeCharProp = false;
 
@@ -523,13 +716,16 @@ public class BleBulbManager {
         } catch (Exception ignore) {
         }
 
-        // 写 notify 的 CCCD
         BluetoothGattCharacteristic notif = rxChar != null ? rxChar : txChar;
         BluetoothGattDescriptor cccd = notif.getDescriptor(uuid("00002902-0000-1000-8000-00805f9b34fb"));
         if (cccd != null) {
             try {
-                cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                g.writeDescriptor(cccd);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                } else {
+                    cccd.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                    g.writeDescriptor(cccd);
+                }
             } catch (Exception ignore) {
             }
         }
@@ -572,7 +768,6 @@ public class BleBulbManager {
             boolean write = (p & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0;
             if (!noResp && !write) continue;
             String u = shortUuid(c.getUuid());
-            // 优先 ffe1 / fff2 / fff1
             if (u.endsWith("ffe1") || u.endsWith("fff1") || u.endsWith("fff2") || u.endsWith("fff3")
                     || u.endsWith("fff4") || u.endsWith("ffe2")) {
                 return c;
@@ -592,12 +787,11 @@ public class BleBulbManager {
                 return c;
             }
         }
-        // 没有其他特征则用 tx 自身（部分模块安全起见）
         return null;
     }
 
     public static String shortUuid(UUID u) {
-        String s = u.toString().toUpperCase();
+        String s = u.toString().toUpperCase(Locale.US);
         if (s.startsWith("0000") && s.endsWith("-0000-1000-8000-00805F9B34FB")) {
             return "0x" + s.substring(4, 8);
         }
@@ -612,16 +806,12 @@ public class BleBulbManager {
     private final java.util.ArrayDeque<String> writeNames = new java.util.ArrayDeque<>();
     private boolean writing = false;
 
-    /**
-     * 发送原始帧。返回 false 表示当前无法发送（未连接/无通道）。
-     */
     public boolean send(byte[] payload, String what) {
         if (gatt == null || txChar == null) {
             listener.onError("not_connected");
             return false;
         }
         synchronized (this) {
-            // 队列里只保留最新的同类指令，避免滑条拖动堆积
             if (writeQueue.size() >= 8) {
                 writeQueue.clear();
                 writeNames.clear();
@@ -671,7 +861,6 @@ public class BleBulbManager {
         }
     }
 
-    /** 按特征实际支持的属性选择写类型：有带响应写优先，其次无响应写。 */
     private int pickWriteType() {
         int p = txChar == null ? 0 : txChar.getProperties();
         if ((p & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {

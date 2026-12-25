@@ -102,3 +102,15 @@
 ## 免责声明
 
 本项目仅用于个人智能家居设备本地控制与学习研究。
+
+## v1.0.18 本地工作副本（连接阶梯：直连 -> 定向扫描 -> 刷新重连，未发布）
+
+- `build.cfg`：versionName `1.0.18` / versionCode `19`。
+- 新增 `ble/ConnectionPolicy.java`：纯 Java 连接阶梯状态机——第 1 次直连预算 `6s`，失败后对单 MAC 定向扫描 `2s`，再以带 GATT 服务缓存刷新的方式重连 `10s`；最坏总耗时与改造前的单次 `18s` 预算一致（`TOTAL_BUDGET_MS` 断言）。
+- `MainActivity` 接入：`connectMac` 改为走阶梯；连接超时、GATT 断开、`onError` 统一经 `advanceLadder` 推进；阶梯内部切换阶段以 `ladderAdvancing` 屏蔽瞬时断开噪声，避免 UI 闪回「已断开」；`onMiotBleReady` 立即清空阶梯。
+- `BleBulbManager` 既有 `startTargetedScan / connectDevice(refreshCache) / refreshGattCache` 被真正调用。
+- JVM 自测（本轮重跑）：`ConnectionPolicySelfTest PASS=23 FAIL=0`、`WidgetPowerSelfTest PASS=6 FAIL=0`、`AwayTimerSelfTest OK`。
+- 本地构建链（`build.ps1`）本轮修复两处 Windows 中文路径问题并把临时镜像放到纯 ASCII 路径：`aapt2 compile` 用 ASCII 资源镜像、`d8` 用 ASCII classes 镜像；`build.ps1` 仍只构建不安装。
+- 本地开发构建产物（**未发布**，开发测试证书）：`ble-bulb-1.0.18.apk`，`185,852` 字节，SHA-256 `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`；开发证书 SHA-256 `7f699358ac8b8b32ee9e9307f9c0fcd896e88100def58bd60045435de9fc247b`（`debug.keystore`，正式发布密钥不在本机，不能覆盖安装已发布的 v1.0.16）。
+- ADB 当前无在线设备（`adb devices -l` 为空、`adb connect <phone-lan-ip>:5555` 失败、mDNS 无服务），本轮**未做真机安装/验收**；请勿把 JVM 自测与本地构建通过表述为实体灯泡实测通过。
+- 交付目录同步文件：`蓝牙灯泡_ble-bulb-1.0.18-dev.apk`（185,852 字节 / `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`）、`ble-bulb-v1.0.18-dev-source.zip`（170,321 字节 / `65a9a19dc7aa257f8aa28fe6b866af476f8d2935716e493059c82e43512c81a9`）、`SHA256SUMS-v1.0.18-dev.txt`。

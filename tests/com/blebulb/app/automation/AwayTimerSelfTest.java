@@ -39,7 +39,10 @@ public final class AwayTimerSelfTest {
         explicitPowerOffClearsDeviceTimer();
         cancellationStopsRenewal();
         repeatedTimeoutRequestsReconnect();
-        failedHandoffCancelDoesNotReconnectOverActiveOwner();
+        cancellationTimeoutAlsoRequestsReconnect();
+        unsolicitedPowerOnDoesNotTriggerEarlyRenewal();
+        unsolicitedPowerOnAfterStandbyTriggersRenewal();
+        manualPowerOnSetsTimerAfterPowerReadback();
         System.out.println("AwayTimerSelfTest OK");
     }
 
@@ -135,7 +138,7 @@ public final class AwayTimerSelfTest {
         check(d.reconnects == 1, "two operation timeouts must request reconnect");
     }
 
-    private static void failedHandoffCancelDoesNotReconnectOverActiveOwner() {
+    private static void cancellationTimeoutAlsoRequestsReconnect() {
         FakeDriver d = new FakeDriver();
         AwayTimer t = new AwayTimer(d);
         t.configure(false, true, 3);
@@ -144,7 +147,65 @@ public final class AwayTimerSelfTest {
         t.tick(8000L);
         t.tick(18000L);
         t.tick(26000L);
-        check(d.reconnects == 0, "handoff cancellation failure must not reconnect while owner transition is pending");
+        check(d.reconnects == 1, "two cancellation timeouts must request reconnect to recover stale BLE link");
+    }
+
+    private static void unsolicitedPowerOnDoesNotTriggerEarlyRenewal() {
+        FakeDriver d = new FakeDriver();
+        AwayTimer t = new AwayTimer(d);
+        t.configure(true, false, 3);
+        t.connected(true);
+        t.tick(0L);
+        t.dispatched(d.last().tag, 1L);
+        t.power(1, 2L);
+        t.dispatched(d.last().tag, 3L);
+        t.tick(603L);
+        t.dispatched(d.last().tag, 604L);
+        t.timer(3, 605L);
+        int count = d.size();
+        // Unsolicited power=1 (e.g. manual refresh) while already on must not reset the 30s renewal schedule.
+        t.power(1, 2000L);
+        t.tick(5000L);
+        check(d.size() == count, "steady power=1 notify must not cause premature renewal");
+        t.tick(30003L);
+        check(d.size() == count + 1 && d.last().power && d.last().value == -1,
+                "renewal should still fire at 30s mark");
+    }
+
+    private static void unsolicitedPowerOnAfterStandbyTriggersRenewal() {
+        FakeDriver d = new FakeDriver();
+        AwayTimer t = new AwayTimer(d);
+        t.configure(true, false, 3);
+        t.connected(true);
+        t.tick(0L);
+        t.dispatched(d.last().tag, 1L);
+        t.power(0, 2L);
+        int count = d.size();
+        // External turn-on while in standby must trigger immediate renewal on next tick.
+        t.power(1, 5000L);
+        t.tick(5001L);
+        check(d.size() == count + 1 && d.last().power && d.last().value == -1,
+                "transition from off to on must trigger immediate power readback and timer renewal");
+    }
+
+    private static void manualPowerOnSetsTimerAfterPowerReadback() {
+        FakeDriver d = new FakeDriver();
+        AwayTimer t = new AwayTimer(d);
+        t.configure(true, false, 5);
+        t.connected(true);
+        check(t.requestPower(true, 0L), "manual power-on should be queued");
+        check(d.last().power && d.last().value == 1, "manual power-on must set power=1");
+        t.dispatched(d.last().tag, 1L);
+        t.tick(601L);
+        check(d.last().power && d.last().value == -1, "manual power-on must read back power");
+        t.dispatched(d.last().tag, 602L);
+        t.power(1, 603L);
+        check(!d.last().power && d.last().value == 5, "confirmed power-on must write configured delay");
+        t.dispatched(d.last().tag, 604L);
+        t.tick(1204L);
+        t.dispatched(d.last().tag, 1205L);
+        t.timer(5, 1206L);
+        check(d.confirmed == 5, "manual power-on timer must be confirmed by readback");
     }
 
     private static void check(boolean condition, String message) {

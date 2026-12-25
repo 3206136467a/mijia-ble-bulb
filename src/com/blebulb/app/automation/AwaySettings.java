@@ -3,6 +3,10 @@ package com.blebulb.app.automation;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
 /** Automation is bound to an explicit bulb, not a mutable device-list index. */
 public final class AwaySettings {
     private AwaySettings() { }
@@ -10,6 +14,7 @@ public final class AwaySettings {
     public static final String OWNER_ACTIVITY = "ACTIVITY";
     public static final String OWNER_SERVICE = "SERVICE";
     public static final String OWNER_PENDING = "PENDING";
+    private static final StringBuilder LOG_BUF = new StringBuilder();
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("blebulb_session", Context.MODE_PRIVATE);
     }
@@ -30,6 +35,7 @@ public final class AwaySettings {
         prefs(c).edit().putString("awayMac", address).putString("awayLtmk", ltmk)
                 .putInt("awayMinutes", Math.max(2, Math.min(10, minutes)))
                 .putBoolean("awayEnabled", true).putBoolean("awayCancelPending", false)
+                .putLong("awayConfirmedAt", 0L)
                 .putString("awayStatus", "等待灯泡倒计时回读确认").apply();
     }
     public static void disable(Context c) {
@@ -38,6 +44,12 @@ public final class AwaySettings {
                 .putString("awayStatus", "正在取消；未确认前倒计时可能仍有效").apply();
     }
     public static int opGeneration(Context c) { return prefs(c).getInt("awayOpGen", 0); }
+    public static int handoffSeq(Context c) { return prefs(c).getInt("awayHandoffSeq", 0); }
+    public static int nextHandoffSeq(Context c) {
+        int next = prefs(c).getInt("awayHandoffSeq", 0) + 1;
+        prefs(c).edit().putInt("awayHandoffSeq", next).apply();
+        return next;
+    }
     public static void cancelled(Context c) {
         prefs(c).edit().putBoolean("awayEnabled", false).putBoolean("awayCancelPending", false)
                 .remove("awayLtmk").putString("awayStatus", "已关闭，灯泡倒计时已确认取消").apply();
@@ -55,6 +67,22 @@ public final class AwaySettings {
     public static void owner(Context c, String value) { prefs(c).edit().putString("awayGattOwner", value).apply(); }
     public static void clear(Context c, String text) {
         prefs(c).edit().putBoolean("awayEnabled", false).putBoolean("awayCancelPending", false)
+                .putLong("awayConfirmedAt", 0L)
                 .remove("awayLtmk").putString("awayStatus", text).apply();
+    }
+    public static void log(String line) {
+        if (line == null || line.isEmpty()) return;
+        String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+        synchronized (LOG_BUF) {
+            LOG_BUF.append(ts).append(' ').append(line).append('\n');
+            if (LOG_BUF.length() > 4000) {
+                LOG_BUF.delete(0, LOG_BUF.length() - 4000);
+            }
+        }
+    }
+    public static String dumpLogs() {
+        synchronized (LOG_BUF) {
+            return LOG_BUF.toString();
+        }
     }
 }

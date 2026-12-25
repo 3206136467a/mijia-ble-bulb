@@ -22,7 +22,7 @@ public final class AwayTimer {
     private Phase phase = Phase.IDLE;
     private boolean enabled, cancelling, connected, powerOperation;
     private boolean clearTimerAfterPowerOff, timerAfterPowerOff;
-    private int minutes = 3, expected, failures, sequence;
+    private int minutes = 3, expected, failures, sequence, lastPower = -1;
     private long due, started, written;
     private String tag;
 
@@ -49,6 +49,7 @@ public final class AwayTimer {
         clearOperation();
         failures = 0;
         due = 0;
+        lastPower = -1;
     }
 
     private void clearOperation() {
@@ -109,14 +110,21 @@ public final class AwayTimer {
     public void power(int value, long now) {
         if (!connected || (value != 0 && value != 1)) return;
         if (phase == Phase.IDLE) {
-            if (enabled && value == 1) due = Math.min(due, now);
-            else if (value == 0 && !cancelling) standby(now);
+            int prev = lastPower;
+            lastPower = value;
+            if (enabled && !cancelling && value == 1) {
+                if (prev != 1) due = Math.min(due, now);
+            } else if (value == 0 && !cancelling) {
+                standby(now);
+            }
             return;
         }
         if (!powerOperation || phase != Phase.GET_SENT || now - started >= TIMEOUT_MS) return;
         if (expected >= 0 && value != expected) return;
         clearOperation();
+        lastPower = value;
         if (value == 1 && enabled && !cancelling) {
+            clearTimerAfterPowerOff = false;
             timerAfterPowerOff = false;
             driver.status("灯已开，正在设置并核对关灯倒计时");
             begin(false, minutes, now);
@@ -152,12 +160,13 @@ public final class AwayTimer {
     }
 
     private void fail(long now) {
-        boolean failedHandoffCancel = cancelling && !enabled;
         clearOperation();
         due = now + RETRY_MS;
         driver.status(cancelling ? "取消未确认，仍可能按原倒计时关灯；将重试"
                 : "续期未确认，灯泡可能按原倒计时关闭；将重试");
-        if (failedHandoffCancel) return;
-        if (++failures >= 2) driver.reconnect();
+        if (++failures >= 2) {
+            failures = 0;
+            driver.reconnect();
+        }
     }
 }
