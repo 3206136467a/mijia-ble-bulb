@@ -114,3 +114,11 @@
 - 本地开发构建产物（**未发布**，开发测试证书）：`ble-bulb-1.0.18.apk`，`185,852` 字节，SHA-256 `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`；开发证书 SHA-256 `7f699358ac8b8b32ee9e9307f9c0fcd896e88100def58bd60045435de9fc247b`（`debug.keystore`，正式发布密钥不在本机，不能覆盖安装已发布的 v1.0.16）。
 - ADB 当前无在线设备（`adb devices -l` 为空、`adb connect <phone-lan-ip>:5555` 失败、mDNS 无服务），本轮**未做真机安装/验收**；请勿把 JVM 自测与本地构建通过表述为实体灯泡实测通过。
 - 交付目录同步文件：`蓝牙灯泡_ble-bulb-1.0.18-dev.apk`（185,852 字节 / `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`）、`ble-bulb-v1.0.18-dev-source.zip`（170,321 字节 / `65a9a19dc7aa257f8aa28fe6b866af476f8d2935716e493059c82e43512c81a9`）、`SHA256SUMS-v1.0.18-dev.txt`。
+## v1.0.19 发布记录（连接提速：阶梯缩短 + 连接后参数收紧）
+
+- GitHub Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.19>；Actions：<https://github.com/3206136467a/mijia-ble-bulb/actions/runs/51804872317>（success）。
+- 版本 \1.0.19\（versionCode \20\），正式 CI APK \le-bulb-1.0.19.apk\，177,660 字节，SHA-256 \467c72b7f1dadb2e1f139c2f58d5454d513c23b510243c0a965363b29329fb45\。
+- 签名证书 SHA-256 \bb61aefa72fb1e5d3a657e88c377e5de0b34e3273956ea687374f2d65eb765c\，与 v1.0.16 / v1.0.18 正式包相同（v2/v3 校验通过），可直接覆盖安装旧正式版并保留登录态。
+- 连接阶梯：直连 \3.5s\ → 定向扫描 \1.2s\ → 带 GATT 缓存刷新重连 \7s\，最坏 \11.7s\（原 18s）；\ConnectionSpeedPolicy\ 集中管理：YGLC 命令间隙 \400ms -> 160ms\、0x50 登录重试 \300ms -> 160ms\、FlowPacket ACK 重试 \900ms -> 520ms\、MTU 看门狗 \1200ms -> 650ms\、GATT 帧间隙 \12ms -> 8ms\；离家前后台交接重连等待 \5s -> 0.6s\，允许 \OWNER_NONE\ 触发自动重连，接管回收后先重置连接状态再立即重连。
+- JVM 自测：\ConnectionPolicySelfTest PASS=23 FAIL=0\、\WidgetPowerSelfTest PASS=6 FAIL=0\、\AwayTimerSelfTest OK\。发布包经 \pksigner verify\（v2/v3）与 \apt2 dump badging\ 核对（versionName 1.0.19 / versionCode 20），dex 含 \ConnectionSpeedPolicy\。
+- ADB 当前无在线设备，本轮未做真机安装与真实连接耗时测量；上述为 JVM 自测与发布构建校验，不代表实体灯泡实测。
