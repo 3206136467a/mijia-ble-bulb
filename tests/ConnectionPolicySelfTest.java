@@ -87,7 +87,7 @@ public final class ConnectionPolicySelfTest {
     }
 
     private static void budgetMatchesLegacyTimeout() {
-        check("total budget == legacy 18s", 18000L, ConnectionPolicy.TOTAL_BUDGET_MS);
+        check("total budget == 3.5s+1.2s+7s", 11700L, ConnectionPolicy.TOTAL_BUDGET_MS);
     }
 
     private static void check(String name, Object expected, Object actual) {

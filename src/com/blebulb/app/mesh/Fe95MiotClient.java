@@ -54,9 +54,9 @@ public class Fe95MiotClient {
     public static final UUID CHR_MIOT_NOTIFY = UUID.fromString("00000102-0065-6c62-2e74-6f696d2e696d");
     public static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
-    private static final long MIN_OP_GAP_MS = 12L;
+    private static final long MIN_OP_GAP_MS = com.blebulb.app.ble.ConnectionSpeedPolicy.OP_GAP_MS;
     private static final long OP_STALL_TIMEOUT_MS = 3500L;
-    private static final long MTU_WATCHDOG_MS = 1200L;
+    private static final long MTU_WATCHDOG_MS = com.blebulb.app.ble.ConnectionSpeedPolicy.MTU_WATCHDOG_MS;
 
     private final Callback cb;
     private final Handler main = new Handler(Looper.getMainLooper());

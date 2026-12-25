@@ -3,9 +3,9 @@ package com.blebulb.app.ble;
 /**
  * 连接阶梯：把一次「连不上」拆成两次有界尝试，并把总耗时钉在原来单次的 18s 预算内。
  *
- *   第 1 次  CONNECT_DIRECT   直连（快路径，6s 内没连上就算失败）
- *   失败后    SCAN_TARGETED    定向单 MAC 扫描（2s，刷新系统 BLE 设备缓存，命中即停）
- *   第 2 次  CONNECT_REFRESH  带 GATT 服务缓存刷新重连（10s）
+ *   第 1 次  CONNECT_DIRECT   直连（快路径，3.5s 内没连上就算失败）
+ *   失败后    SCAN_TARGETED    定向单 MAC 扫描（1.2s，刷新系统 BLE 设备缓存，命中即停）
+ *   第 2 次  CONNECT_REFRESH  带 GATT 服务缓存刷新重连（7s）
  *   再失败    GIVE_UP          与改造前一样，交给上层走断开/重连 UI
  *
  * 扫描没命中也会走第 2 次尝试：扫描本身已经刷新了协议栈的设备缓存，
@@ -19,11 +19,11 @@ public final class ConnectionPolicy {
     public static final int ATTEMPT_RECOVER = 2;
 
     /** 直连快路径预算。 */
-    public static final long FAST_TIMEOUT_MS = 6000L;
+    public static final long FAST_TIMEOUT_MS = 3500L;
     /** 定向扫描预算。 */
-    public static final long SCAN_TIMEOUT_MS = 2000L;
+    public static final long SCAN_TIMEOUT_MS = 1200L;
     /** 带缓存刷新的重连预算。 */
-    public static final long RECOVER_TIMEOUT_MS = 10000L;
+    public static final long RECOVER_TIMEOUT_MS = 7000L;
     /** 整条阶梯的最坏耗时，与改造前的单次超时保持一致。 */
     public static final long TOTAL_BUDGET_MS = FAST_TIMEOUT_MS + SCAN_TIMEOUT_MS + RECOVER_TIMEOUT_MS;
 

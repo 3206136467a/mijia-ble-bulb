@@ -105,7 +105,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private static final int REQ_INSTALL_PERM = 1002;
     private static final int REQ_IMPORT_LTMK = 1003;
     private static final String PREF = "blebulb_session";
-    private static final long CONNECT_TIMEOUT_MS = 18000L;
+    private static final long CONNECT_TIMEOUT_MS = 11700L; // 与 ConnectionPolicy.TOTAL_BUDGET_MS 对齐
 
     private static final int CONN_NEED_LOGIN = 0;
     private static final int CONN_BLE_OFF = 1;
@@ -400,6 +400,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             }
             if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()
                     && !selectedDeviceMac().isEmpty()) {
+                main.removeCallbacks(awayAutoReconnectTask);
+                connState = CONN_DISCONNECTED;
                 connectSelectedBulb();
             } else if (!bleDirectReady()) {
                 connState = (!meshKeysReady || currentLtmk.isEmpty()) ? CONN_NEED_LOGIN
@@ -414,7 +416,8 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         @Override public void run() {
             if (!activityReady || !foregroundVisible) return;
             if (!AwaySettings.hasWork(MainActivity.this)) return;
-            if (!AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) return;
+            String owner = AwaySettings.owner(MainActivity.this);
+            if (!AwaySettings.OWNER_ACTIVITY.equals(owner) && !AwaySettings.OWNER_NONE.equals(owner)) return;
             if (connState == CONN_CONNECTED || connState == CONN_CONNECTING || awayTakeoverPending) return;
             if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()
                     && !selectedDeviceMac().isEmpty()) {
@@ -3472,7 +3475,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 renderSettingsUi();
                 if (foregroundVisible && connState == CONN_DISCONNECTED && AwaySettings.hasWork(MainActivity.this)
                         && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
-                    main.postDelayed(awayAutoReconnectTask, 5000L);
+                    main.postDelayed(awayAutoReconnectTask, 600L);
                 }
             }
         });
@@ -3532,7 +3535,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         renderMainUi(false);
         renderSettingsUi();
         main.removeCallbacks(connectTimeoutTask);
-        // 连接阶梯：直连 -> 定向扫描 -> 带缓存刷新重连，最坏总耗时仍是原来的 18s。
+        // 连接阶梯：直连(3.5s) -> 定向扫描(1.2s) -> 带缓存刷新重连(7s)，最坏 11.7s。
         ConnectionPolicy.Action first = connPolicy.start(mac);
         if (first == ConnectionPolicy.Action.CONNECT_DIRECT) {
             trace("connect ladder: attempt 1 direct " + connPolicy.mac());
@@ -3728,7 +3731,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                                         }
                                     }
                                 }
-                            }, 300L);
+                            }, com.blebulb.app.ble.ConnectionSpeedPolicy.LOGIN_FLOW_RETRY_MS);
                             break;
                         }
                     }
@@ -3816,7 +3819,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                     scheduleFlowAckRetry(login, client);
                 }
             }
-        }, 900L);
+        }, com.blebulb.app.ble.ConnectionSpeedPolicy.FLOW_ACK_RETRY_MS);
     }
 
     private boolean bleDirectReady() {
@@ -3881,7 +3884,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 bleCmdCooling = false;
                 pumpBleCmd(gen);
             }
-        }, 400L);
+        }, com.blebulb.app.ble.ConnectionSpeedPolicy.BLE_CMD_GAP_MS);
     }
 
     /** 蓝牙直连就绪后读取灯泡全量状态：开关 / 亮度 / 色温 / 延时关灯 / 凌动开关 / 默认状态 */
