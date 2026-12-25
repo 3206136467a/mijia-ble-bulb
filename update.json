@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.18",
-  "version_name": "1.0.18",
-  "version_code": 19,
-  "title": "灯泡 v1.0.18",
-  "changelog": "release: v1.0.18 connection ladder\n- Add ble/ConnectionPolicy ladder: direct 6s -> single-MAC targeted scan 2s -> reconnect with refreshed GATT cache 10s (same 18s total budget)\n- Wire MainActivity + BleBulbManager to the ladder (timeout, GATT disconnect, onError); suppress transient disconnect noise during stage advance\n- build.ps1: ASCII temp mirrors for aapt2/d8 on Chinese/space paths (Windows)\n- Add ConnectionPolicySelfTest; JVM self-tests PASS=23 / PASS=6, AwayTimer OK\n- Real-device install/BLE test NOT run (ADB offline, no phone online)",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.18",
-  "apk_name": "ble-bulb-1.0.18.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.18/ble-bulb-1.0.18.apk",
+  "tag_name": "v1.0.19",
+  "version_name": "1.0.19",
+  "version_code": 20,
+  "title": "灯泡 v1.0.19",
+  "changelog": "release: v1.0.19 faster BLE connection\n- Connection ladder shortened: direct 3.5s -> targeted scan 1.2s -> refresh reconnect 7s (worst 11.7s, was 18s)\n- New ConnectionSpeedPolicy: YGLC gap 400ms->160ms, 0x50 retry 300ms->160ms, flow-ack retry 900ms->520ms, MTU watchdog 1200ms->650ms, GATT frame gap 12ms->8ms\n- Away/foreground handoff reconnect wait 5s->0.6s; allow reconnect from OWNER_NONE; reset conn state before immediate reconnect\n- build.cfg bumped to version_name=1.0.19 / version_code=20\n- JVM self-tests: ConnectionPolicySelfTest PASS=23 FAIL=0, WidgetPowerSelfTest PASS=6 FAIL=0, AwayTimerSelfTest OK\n- Real-device install/BLE timing NOT run (ADB offline)",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.19",
+  "apk_name": "ble-bulb-1.0.19.apk",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.19/ble-bulb-1.0.19.apk",
   "apk_size": 177660,
-  "sha256": "521f1be8bc31790b4cc76c7bfe3e0f628f5ccb91aea0c5e2c32263642b296eca",
-  "published_at": "2026-12-25T13:47:39Z"
+  "sha256": "467c72b7f1dadb2e1f139c2f58d5454d513c23b510243c0a965363b29329fb45",
+  "published_at": "2026-12-25T15:10:33Z"
 }
