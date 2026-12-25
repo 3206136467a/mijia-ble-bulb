@@ -4,12 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
-import android.content.Context;
 import android.content.ClipboardManager;
 import android.content.DialogInterface;
-import android.content.BroadcastReceiver;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -38,7 +35,6 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.NumberPicker;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -47,7 +43,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.blebulb.app.ble.BleBulbManager;
-import com.blebulb.app.ble.ConnectionPolicy;
 import com.blebulb.app.cloud.CloudAuth;
 import com.blebulb.app.cloud.XiaomiOtpLogin;
 import com.blebulb.app.mesh.Fe95MiotClient;
@@ -56,9 +51,6 @@ import com.blebulb.app.mesh.MeshNode;
 import com.blebulb.app.mesh.MeshStack;
 import com.blebulb.app.mesh.MiotMeshControl;
 import com.blebulb.app.mesh.MiotMeshLogin;
-import com.blebulb.app.automation.AwayMonitorService;
-import com.blebulb.app.automation.AwaySettings;
-import com.blebulb.app.automation.AwayTimer;
 import com.blebulb.app.ui.AmbientLightBackgroundView;
 import com.blebulb.app.ui.CapsuleBrightnessSliderView;
 import com.blebulb.app.ui.ColorTempPadView;
@@ -105,7 +97,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private static final int REQ_INSTALL_PERM = 1002;
     private static final int REQ_IMPORT_LTMK = 1003;
     private static final String PREF = "blebulb_session";
-    private static final long CONNECT_TIMEOUT_MS = 11700L; // 与 ConnectionPolicy.TOTAL_BUDGET_MS 对齐
+    private static final long CONNECT_TIMEOUT_MS = 18000L;
 
     private static final int CONN_NEED_LOGIN = 0;
     private static final int CONN_BLE_OFF = 1;
@@ -199,18 +191,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private TextView tvSetVersion, tvSetUpdateBadge;
     private Switch swLingdong;
     private Switch swAutoUpdate;
-    private Switch swAwayMonitor;
-    private Switch swAwayMain;
-    private TextView tvAwayStatus, tvAwaySummary;
     private boolean updatingSettingsUi = false;
-    private boolean awayTakeoverPending = false;
-    private boolean awayServiceArmed = false;
-    private boolean foregroundVisible = false;
-    private int awayMinutes = 3;
-    private String awayTimerTarget = "";
-    private AwayTimer awayTimer;
-    private BroadcastReceiver awayReceiver;
-    private boolean awayReceiverRegistered;
 
     // GitHub 自动更新状态与弹窗引用
     private AppUpdater.ReleaseInfo latestRelease;
@@ -279,11 +260,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private boolean pendingAutoConnect = false;
     private boolean pendingScanAfterPerm = false;
 
-    /** 连接阶梯状态机（直连 -> 定向扫描 -> 刷新重连）。 */
-    private final ConnectionPolicy connPolicy = new ConnectionPolicy();
-    /** 阶梯内部正在切换尝试，期间的断开回调不刷新成「已断开」UI。 */
-    private boolean ladderAdvancing = false;
-
     private static final class BleCmd {
         final String key;
         final byte[] plain;
@@ -347,17 +323,12 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     private final Runnable connectTimeoutTask = new Runnable() {
         @Override
         public void run() {
-            if (miotBleReady) return;
-            if (connPolicy.isActive() && connState == CONN_CONNECTING) {
-                trace("connect ladder: attempt " + connPolicy.attempt() + " timeout");
-                advanceLadder("timeout");
-                return;
-            }
             if (connState == CONN_CONNECTING && !miotBleReady) {
                 trace("BLE connect timeout");
                 if (ble != null) ble.disconnect();
-                resetBleSession();
-                onBleDisconnectedUi();
+                connState = CONN_DISCONNECTED;
+                renderMainUi(false);
+                renderSettingsUi();
             }
         }
     };
@@ -368,61 +339,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             if (bleDirectReady() && devDelayOffMin > 0) {
                 enqueueBleCmd("get:3:3", ctl.buildYglcGetDelayOff(), "轮询延时关灯");
                 main.postDelayed(this, 15000L);
-            }
-        }
-    };
-
-    private final Runnable awayTick = new Runnable() {
-        @Override public void run() {
-            if (awayTimer != null && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
-                awayTimer.tick(android.os.SystemClock.elapsedRealtime());
-            }
-            if (activityReady && foregroundVisible) {
-                updateAwaySettingsUi();
-                main.postDelayed(this, 1000L);
-            }
-        }
-    };
-
-    private final Runnable awayTakeoverWatchdog = new Runnable() {
-        @Override public void run() {
-            if (!activityReady || !foregroundVisible || !awayTakeoverPending) return;
-            if (AwayMonitorService.isHoldingGatt()) {
-                main.postDelayed(this, 600L);
-                return;
-            }
-            awayTakeoverPending = false;
-            AwaySettings.log("[ui] takeover watchdog reclaimed ownership");
-            if (AwaySettings.hasWork(MainActivity.this)) {
-                AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
-            } else {
-                AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_NONE);
-            }
-            if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()
-                    && !selectedDeviceMac().isEmpty()) {
-                main.removeCallbacks(awayAutoReconnectTask);
-                connState = CONN_DISCONNECTED;
-                connectSelectedBulb();
-            } else if (!bleDirectReady()) {
-                connState = (!meshKeysReady || currentLtmk.isEmpty()) ? CONN_NEED_LOGIN
-                        : (!ble.isEnabled() ? CONN_BLE_OFF : CONN_DISCONNECTED);
-                renderMainUi(false);
-                renderSettingsUi();
-            }
-        }
-    };
-
-    private final Runnable awayAutoReconnectTask = new Runnable() {
-        @Override public void run() {
-            if (!activityReady || !foregroundVisible) return;
-            if (!AwaySettings.hasWork(MainActivity.this)) return;
-            String owner = AwaySettings.owner(MainActivity.this);
-            if (!AwaySettings.OWNER_ACTIVITY.equals(owner) && !AwaySettings.OWNER_NONE.equals(owner)) return;
-            if (connState == CONN_CONNECTED || connState == CONN_CONNECTING || awayTakeoverPending) return;
-            if (meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions() && ble.isEnabled()
-                    && !selectedDeviceMac().isEmpty()) {
-                trace("away foreground auto-reconnect");
-                connectSelectedBulb();
             }
         }
     };
@@ -483,55 +399,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         if (restored) {
             trace("restored saved session, devices=" + cloudLabels.size());
         }
-        awayMinutes = AwaySettings.minutes(this);
-        awayTimerTarget = AwaySettings.mac(this);
-        awayTimer = new AwayTimer(new AwayTimer.Driver() {
-            @Override public boolean queue(boolean power, int value, String tag) {
-                return enqueueAwayTimerCommand(power, value, tag);
-            }
-            @Override public void discard(String tag) { discardAwayTimerCommand(tag); }
-            @Override public void status(String message) {
-                AwaySettings.status(MainActivity.this, message);
-                renderSettingsUi();
-            }
-            @Override public void confirmed(int minutes) {
-                AwaySettings.confirmed(MainActivity.this);
-                if (minutes == 0 && AwaySettings.cancelling(MainActivity.this)) {
-                    AwaySettings.markCancelled(MainActivity.this);
-                    AwaySettings.cancelled(MainActivity.this);
-                    AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_NONE);
-                    awayTakeoverPending = false;
-                    awayServiceArmed = false;
-                    main.removeCallbacks(awayTakeoverWatchdog);
-                    main.removeCallbacks(awayAutoReconnectTask);
-                    stopAwayService();
-                    updateAwaySettingsUi();
-                    renderSettingsUi();
-                    return;
-                } else {
-                    AwaySettings.status(MainActivity.this, minutes > 0
-                            ? "已回读确认灯泡倒计时；后台续期仍可能受省电影响"
-                            : "已确认灯泡倒计时关闭；等待下次开灯");
-                }
-                renderSettingsUi();
-            }
-            @Override public void reconnect() {
-                if (!activityReady || !foregroundVisible
-                        || !AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) return;
-                if (ble != null) ble.disconnect();
-                resetBleSession();
-                connState = CONN_DISCONNECTED;
-                renderMainUi(false);
-                main.postDelayed(new Runnable() {
-                    @Override public void run() {
-                        if (activityReady && foregroundVisible
-                                && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
-                            connectSelectedBulb();
-                        }
-                    }
-                }, 500L);
-            }
-        });
 
         if (!ble.isSupported()) {
             Toast.makeText(this, R.string.ble_unavailable, Toast.LENGTH_LONG).show();
@@ -552,17 +419,25 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             renderSettingsUi();
             requestPermissions();
         } else {
-            connState = CONN_DISCONNECTED;
+            connState = CONN_CONNECTING;
             renderMainUi(false);
             renderSettingsUi();
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    connectSelectedBulb();
+                }
+            }, 250L);
         }
 
         if (AppUpdater.isAutoCheckEnabled(this)) {
             main.postDelayed(autoUpdateCheckTask, 2200L);
         }
         activityReady = true;
-        registerAwayReceiver();
-        updateAwaySettingsUi();
+        if (pendingWidgetPower >= 0 && hasAllPermissions()) {
+            if (bleDirectReady()) dispatchWidgetPower();
+            else if (connState != CONN_CONNECTING) connectSelectedBulb();
+        }
     }
 
     @Override
@@ -606,41 +481,17 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     @Override
     protected void onResume() {
         super.onResume();
-        foregroundVisible = true;
-        main.removeCallbacks(awayTick);
-        main.post(awayTick);
-        reconcileAwayOnForeground(true);
         if (pendingWidgetPower >= 0 && meshKeysReady && !currentLtmk.isEmpty()
-                && hasAllPermissions() && ble.isEnabled()) {
+                && hasAllPermissions() && ble.isEnabled()
+                && connState != CONN_CONNECTING) {
             if (bleDirectReady()) dispatchWidgetPower();
-            else if (connState != CONN_CONNECTING && !awayTakeoverPending) connectSelectedBulb();
+            else connectSelectedBulb();
         }
         if (pendingInstallPermApkFile != null && AppUpdater.canRequestPackageInstalls(this)) {
             File apk = pendingInstallPermApkFile;
             pendingInstallPermApkFile = null;
             triggerApkInstall(apk);
         }
-    }
-
-    @Override
-    protected void onStop() {
-        foregroundVisible = false;
-        main.removeCallbacks(awayTakeoverWatchdog);
-        main.removeCallbacks(awayAutoReconnectTask);
-        if (AwaySettings.hasWork(this)) {
-            main.removeCallbacks(awayTick);
-            awayTakeoverPending = false;
-            int seq = AwaySettings.nextHandoffSeq(this);
-            AwaySettings.owner(this, AwaySettings.OWNER_PENDING);
-            if (ble != null) ble.disconnect();
-            resetBleSession();
-            connState = CONN_DISCONNECTED;
-            if (!startAwayService(AwayMonitorService.ACTION_BACKGROUND, seq)) {
-                AwaySettings.owner(this, AwaySettings.OWNER_ACTIVITY);
-                AwaySettings.status(this, "后台服务未能启动；离开前台期间无法续期");
-            }
-        }
-        super.onStop();
     }
 
     @Override
@@ -677,13 +528,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     @Override
     protected void onDestroy() {
         activityReady = false;
-        foregroundVisible = false;
         miotLogin = null;
         main.removeCallbacks(connectTimeoutTask);
         main.removeCallbacks(delayPollTask);
-        main.removeCallbacks(awayTick);
-        main.removeCallbacks(awayTakeoverWatchdog);
-        main.removeCallbacks(awayAutoReconnectTask);
         main.removeCallbacks(autoUpdateCheckTask);
         if (updateDownloadCancel != null) {
             updateDownloadCancel.set(true);
@@ -693,7 +540,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             ble.disconnect();
         }
         if (node != null) node.close();
-        unregisterAwayReceiver();
         super.onDestroy();
     }
 
@@ -895,10 +741,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         tvSetUpdateBadge = findViewById(R.id.tv_set_update_badge);
         swLingdong = findViewById(R.id.sw_lingdong);
         swAutoUpdate = findViewById(R.id.sw_auto_update);
-        swAwayMonitor = findViewById(R.id.sw_away_monitor);
-        swAwayMain = findViewById(R.id.sw_away_main);
-        tvAwayStatus = findViewById(R.id.tv_away_status);
-        tvAwaySummary = findViewById(R.id.tv_away_summary);
 
         setChevronIcon(R.id.iv_set_delay_arrow);
         setChevronIcon(R.id.iv_set_default_arrow);
@@ -1200,28 +1042,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             @Override
             public void onClick(View v) {
                 showDelayOffDialog();
-            }
-        });
-        findViewById(R.id.set_row_away_monitor).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onAwayRowClicked(); }
-        });
-        CompoundButton.OnCheckedChangeListener awayListener = new CompoundButton.OnCheckedChangeListener() {
-            @Override public void onCheckedChanged(CompoundButton button, boolean checked) {
-                if (updatingSettingsUi) return;
-                if (AwaySettings.cancelling(MainActivity.this)) {
-                    updateAwaySettingsUi();
-                    showAwayCancelPendingDialog();
-                    return;
-                }
-                if (checked) showAwayMonitorDialog();
-                else disableAwayMonitor();
-            }
-        };
-        swAwayMonitor.setOnCheckedChangeListener(awayListener);
-        swAwayMain.setOnCheckedChangeListener(awayListener);
-        findViewById(R.id.row_away).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                onAwayRowClicked();
             }
         });
         swLingdong.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -1690,7 +1510,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             swAutoUpdate.setChecked(AppUpdater.isAutoCheckEnabled(this));
         }
         updatingSettingsUi = false;
-        updateAwaySettingsUi();
 
         if (!devPowerupKnown) {
             tvSetDefaultVal.setText(bleDirectReady() ? "读取中…" : "连接后同步");
@@ -1747,422 +1566,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 tvSetUpdateBadge.setTextColor(0xFF888888);
             }
         }
-    }
-
-    private void updateAwaySettingsUi() {
-        if (swAwayMonitor == null && swAwayMain == null && tvAwayStatus == null && tvAwaySummary == null) return;
-        boolean enabled = AwaySettings.enabled(this);
-        updatingSettingsUi = true;
-        if (swAwayMonitor != null) swAwayMonitor.setChecked(enabled);
-        if (swAwayMain != null) swAwayMain.setChecked(enabled);
-        updatingSettingsUi = false;
-        String status = AwaySettings.status(this);
-        if (AwaySettings.hasWork(this)) {
-            long confirmed = AwaySettings.confirmedAt(this);
-            String last = confirmed == 0 ? "尚无回读确认" : "最后确认 "
-                    + new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date(confirmed));
-            status = AwaySettings.minutes(this) + " 分钟 · " + last + " · " + status;
-        }
-        if (tvAwayStatus != null) tvAwayStatus.setText(status);
-        if (tvAwaySummary != null) {
-            if (AwaySettings.cancelling(this)) tvAwaySummary.setText("正在确认取消（点击可重试或强制关闭）");
-            else if (enabled) tvAwaySummary.setText(AwaySettings.minutes(this) + " 分钟延时 · " + AwaySettings.status(this));
-            else tvAwaySummary.setText(status.contains("强制本地关闭") ? status : "关闭");
-        }
-    }
-
-    private void onAwayRowClicked() {
-        if (AwaySettings.cancelling(this)) {
-            showAwayCancelPendingDialog();
-            return;
-        }
-        if (AwaySettings.enabled(this) && !bleDirectReady()) {
-            new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                    .setTitle("离家自动关灯（当前未连接）")
-                    .setMessage("当前状态：" + AwaySettings.status(this)
-                            + "\n\n延时：" + AwaySettings.minutes(this) + " 分钟\n绑定灯泡：" + AwaySettings.mac(this))
-                    .setPositiveButton("立即重连", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface dialog, int which) { connectSelectedBulb(); }
-                    })
-                    .setNeutralButton("关闭离家关灯", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface dialog, int which) { disableAwayMonitor(); }
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        showAwayMonitorDialog();
-    }
-
-    private void showAwayMonitorDialog() {
-        String owner = AwaySettings.owner(this);
-        boolean allowedOwner = AwaySettings.OWNER_NONE.equals(owner)
-                || (AwaySettings.OWNER_ACTIVITY.equals(owner) && AwaySettings.matches(this, selectedDeviceMac()));
-        if (!bleDirectReady() || !allowedOwner) {
-            Toast.makeText(this, "请先让当前灯泡 BLE 连接就绪，再启用离家关灯", Toast.LENGTH_LONG).show();
-            revertAwaySwitch();
-            return;
-        }
-        if (!meshKeysReady || currentLtmk == null || currentLtmk.length() != 64) {
-            Toast.makeText(this, "请先登录或导入灯泡密钥", Toast.LENGTH_LONG).show();
-            revertAwaySwitch();
-            return;
-        }
-        final String mac = selectedDeviceMac();
-        if (mac == null || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")) {
-            Toast.makeText(this, "请先选择一个有 BLE MAC 的灯泡", Toast.LENGTH_LONG).show();
-            revertAwaySwitch();
-            return;
-        }
-        final NumberPicker picker = new NumberPicker(this);
-        picker.setMinValue(2);
-        picker.setMaxValue(10);
-        picker.setValue(Math.max(2, Math.min(10, awayMinutes)));
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(8), dp(22), dp(2));
-        TextView note = new TextView(this);
-        note.setText("固定绑定当前灯泡。App 前台连接时每30秒写入并回读灯泡自身倒计时；进入后台前先启动前台服务再交接连接。任何续期失败都可能让灯泡按最后一次倒计时关灯。Android Doze/OEM 仍可能暂停服务。默认延时3分钟，范围2–10分钟。\n\n灯泡：" + mac);
-        note.setTextColor(0xFFAAAAAA);
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        box.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        box.addView(picker, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        boolean alreadyEnabled = AwaySettings.enabled(this);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("离家关灯（尽力续期）")
-                .setView(box)
-                .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                    @Override public void onCancel(DialogInterface dialog) { revertAwaySwitch(); }
-                })
-                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) { revertAwaySwitch(); }
-                })
-                .setPositiveButton(alreadyEnabled ? "保存" : "启用", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        awayMinutes = picker.getValue();
-                        try {
-                            AwaySettings.enable(MainActivity.this, mac, currentLtmk, awayMinutes);
-                        } catch (RuntimeException e) {
-                            Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_LONG).show();
-                            revertAwaySwitch();
-                            return;
-                        }
-                        awayTimerTarget = mac;
-                        awayTimer.configure(true, false, awayMinutes);
-                        awayTimer.connected(true);
-                        awayTimer.tick(android.os.SystemClock.elapsedRealtime());
-                        AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
-                        int seq = AwaySettings.nextHandoffSeq(MainActivity.this);
-                        startAwayService(AwayMonitorService.ACTION_ARM, seq);
-                        updateAwaySettingsUi();
-                    }
-                });
-        if (alreadyEnabled) {
-            builder.setNeutralButton("关闭离家关灯", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface dialog, int which) { disableAwayMonitor(); }
-            });
-        }
-        builder.show();
-    }
-
-    private void showAwayCancelPendingDialog() {
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("离家关灯正在取消")
-                .setMessage("正在尝试连接灯泡将设备内倒计时清零。未收到灯泡回读确认前，原倒计时仍可能触发关灯。\n\n若灯泡已断电或不在身边，可选择“强制本地关闭”。")
-                .setPositiveButton("重试连接并取消", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        String owner = AwaySettings.owner(MainActivity.this);
-                        if (AwayMonitorService.isRunning()
-                                && (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner))) {
-                            requestActivityTakeover();
-                        } else if (bleDirectReady() && awayTimer != null && AwaySettings.matches(MainActivity.this, selectedDeviceMac())) {
-                            AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
-                            purgeAwayTimerCommands();
-                            awayTimer.configure(false, true, AwaySettings.minutes(MainActivity.this));
-                            awayTimer.connected(true);
-                            awayTimer.tick(android.os.SystemClock.elapsedRealtime());
-                        } else {
-                            AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
-                            connectSelectedBulb();
-                        }
-                        updateAwaySettingsUi();
-                    }
-                })
-                .setNeutralButton("强制本地关闭", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) { forceCloseAwayMonitor(); }
-                })
-                .setNegativeButton("继续等待", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) { updateAwaySettingsUi(); }
-                })
-                .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                    @Override public void onCancel(DialogInterface dialog) { updateAwaySettingsUi(); }
-                })
-                .show();
-    }
-
-    private void disableAwayMonitor() {
-        if (!AwaySettings.hasWork(this)) { revertAwaySwitch(); return; }
-        AwaySettings.disable(this);
-        awayTimerTarget = AwaySettings.mac(this);
-        String owner = AwaySettings.owner(this);
-        if (AwayMonitorService.isRunning()
-                && (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner))) {
-            requestActivityTakeover();
-        } else {
-            AwaySettings.owner(this, AwaySettings.OWNER_ACTIVITY);
-            if (awayTimer != null && bleDirectReady() && AwaySettings.matches(this, selectedDeviceMac())) {
-                awayTakeoverPending = false;
-                purgeAwayTimerCommands();
-                awayTimer.configure(false, true, AwaySettings.minutes(this));
-                awayTimer.connected(true);
-                awayTimer.tick(android.os.SystemClock.elapsedRealtime());
-            } else {
-                AwaySettings.status(this, "正在连接灯泡以确认取消倒计时…（再次点击可强制本地关闭）");
-                if (meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled() && hasAllPermissions()
-                        && connState != CONN_CONNECTING) {
-                    connectSelectedBulb();
-                }
-            }
-        }
-        updateAwaySettingsUi();
-    }
-
-    private void forceCloseAwayMonitor() {
-        purgeAwayTimerCommands();
-        if (awayTimer != null) {
-            awayTimer.configure(false, false, awayMinutes);
-            awayTimer.connected(false);
-        }
-        awayTakeoverPending = false;
-        awayServiceArmed = false;
-        main.removeCallbacks(awayTakeoverWatchdog);
-        main.removeCallbacks(awayAutoReconnectTask);
-        AwaySettings.nextHandoffSeq(this);
-        AwaySettings.clear(this, "已强制本地关闭（未向灯泡确认取消，原倒计时可能仍生效）");
-        AwaySettings.owner(this, AwaySettings.OWNER_NONE);
-        stopAwayService();
-        updateAwaySettingsUi();
-        renderMainUi(false);
-        renderSettingsUi();
-        if (foregroundVisible && !bleDirectReady() && connState != CONN_CONNECTING
-                && meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled() && hasAllPermissions()
-                && !selectedDeviceMac().isEmpty()) {
-            connectSelectedBulb();
-        }
-    }
-
-    private void revertAwaySwitch() {
-        updateAwaySettingsUi();
-    }
-
-    private void connectStateForAway() {
-        connState = CONN_DISCONNECTED;
-        renderMainUi(false);
-        renderSettingsUi();
-    }
-
-    private boolean startAwayService(String action, int handoffSeq) {
-        Intent intent = new Intent(this, AwayMonitorService.class).setAction(action);
-        if (handoffSeq > 0) intent.putExtra(AwayMonitorService.EXTRA_HANDOFF_SEQ, handoffSeq);
-        try {
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-            else startService(intent);
-            awayServiceArmed = true;
-            return true;
-        } catch (RuntimeException e) {
-            awayServiceArmed = false;
-            AwaySettings.log("[ui] startAwayService failed action=" + action + " err=" + e.getClass().getSimpleName());
-            AwaySettings.status(this, "前台服务启动失败；设备倒计时可能仍有效");
-            updateAwaySettingsUi();
-            return false;
-        }
-    }
-
-    private void stopAwayService() {
-        awayServiceArmed = false;
-        try {
-            stopService(new Intent(this, AwayMonitorService.class));
-        } catch (RuntimeException ignore) { }
-    }
-
-    private void reconcileAwayOnForeground(boolean allowConnect) {
-        String owner = AwaySettings.owner(this);
-        boolean svcRunning = AwayMonitorService.isRunning();
-        if (!svcRunning && (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner))) {
-            AwaySettings.log("[ui] service not running, healing stale owner=" + owner);
-            owner = AwaySettings.hasWork(this) ? AwaySettings.OWNER_ACTIVITY : AwaySettings.OWNER_NONE;
-            AwaySettings.owner(this, owner);
-            awayTakeoverPending = false;
-            main.removeCallbacks(awayTakeoverWatchdog);
-        }
-        if (!AwaySettings.hasWork(this)) {
-            if (!AwaySettings.OWNER_NONE.equals(owner)) {
-                if (svcRunning) {
-                    requestActivityTakeover();
-                    return;
-                }
-                AwaySettings.owner(this, AwaySettings.OWNER_NONE);
-            }
-        } else {
-            if (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner)) {
-                requestActivityTakeover();
-                return;
-            }
-            AwaySettings.owner(this, AwaySettings.OWNER_ACTIVITY);
-            if (!svcRunning && hasAllPermissions()) {
-                int seq = AwaySettings.nextHandoffSeq(this);
-                startAwayService(AwayMonitorService.ACTION_ARM, seq);
-            }
-        }
-        updateAwaySettingsUi();
-        if (allowConnect && meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled() && hasAllPermissions()
-                && !bleDirectReady() && connState != CONN_CONNECTING && !awayTakeoverPending
-                && !selectedDeviceMac().isEmpty()) {
-            connectSelectedBulb();
-        } else {
-            renderMainUi(false);
-            renderSettingsUi();
-        }
-    }
-
-    private void requestActivityTakeover() {
-        if (!AwayMonitorService.isRunning()) {
-            awayTakeoverPending = false;
-            main.removeCallbacks(awayTakeoverWatchdog);
-            AwaySettings.owner(this, AwaySettings.hasWork(this)
-                    ? AwaySettings.OWNER_ACTIVITY : AwaySettings.OWNER_NONE);
-            if (foregroundVisible && meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled()
-                    && hasAllPermissions() && !selectedDeviceMac().isEmpty()) {
-                connectSelectedBulb();
-            }
-            return;
-        }
-        if (awayTakeoverPending) return;
-        int seq = AwaySettings.nextHandoffSeq(this);
-        awayTakeoverPending = true;
-        awayTimerTarget = AwaySettings.mac(this);
-        if (meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled() && hasAllPermissions()) {
-            connState = CONN_CONNECTING;
-            renderMainUi(false);
-        }
-        main.removeCallbacks(awayTakeoverWatchdog);
-        main.postDelayed(awayTakeoverWatchdog, 1500L);
-        if (!startAwayService(AwayMonitorService.ACTION_PREPARE, seq)) {
-            main.removeCallbacks(awayTakeoverWatchdog);
-            awayTakeoverPending = false;
-            AwaySettings.owner(this, AwaySettings.hasWork(this)
-                    ? AwaySettings.OWNER_ACTIVITY : AwaySettings.OWNER_NONE);
-            if (foregroundVisible && meshKeysReady && !currentLtmk.isEmpty() && ble.isEnabled()
-                    && hasAllPermissions() && !selectedDeviceMac().isEmpty()) {
-                connectSelectedBulb();
-            }
-        }
-    }
-
-    private void registerAwayReceiver() {
-        if (awayReceiverRegistered) return;
-        awayReceiver = new BroadcastReceiver() {
-            @Override public void onReceive(Context context, Intent intent) {
-                String action = intent == null ? "" : intent.getAction();
-                if (AwayMonitorService.ACTION_OWNER_READY.equals(action)) {
-                    boolean wasTakeover = awayTakeoverPending;
-                    main.removeCallbacks(awayTakeoverWatchdog);
-                    AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_ACTIVITY);
-                    awayTakeoverPending = false;
-                    if (foregroundVisible && meshKeysReady && !currentLtmk.isEmpty()
-                            && hasAllPermissions() && ble.isEnabled() && !selectedDeviceMac().isEmpty()) {
-                        connectSelectedBulb();
-                    } else {
-                        if (wasTakeover && !bleDirectReady()) {
-                            connState = (!meshKeysReady || currentLtmk.isEmpty()) ? CONN_NEED_LOGIN
-                                    : (!ble.isEnabled() ? CONN_BLE_OFF : CONN_DISCONNECTED);
-                        }
-                        renderMainUi(false);
-                        renderSettingsUi();
-                    }
-                } else if (AwayMonitorService.ACTION_RELEASED.equals(action)) {
-                    boolean wasTakeover = awayTakeoverPending;
-                    main.removeCallbacks(awayTakeoverWatchdog);
-                    awayTakeoverPending = false;
-                    awayServiceArmed = false;
-                    AwaySettings.owner(MainActivity.this, AwaySettings.OWNER_NONE);
-                    if (foregroundVisible && !bleDirectReady() && (wasTakeover || connState != CONN_CONNECTING)
-                            && meshKeysReady && !currentLtmk.isEmpty() && hasAllPermissions()
-                            && ble.isEnabled() && !selectedDeviceMac().isEmpty()) {
-                        connectSelectedBulb();
-                    } else {
-                        if (wasTakeover && !bleDirectReady()) {
-                            connState = (!meshKeysReady || currentLtmk.isEmpty()) ? CONN_NEED_LOGIN
-                                    : (!ble.isEnabled() ? CONN_BLE_OFF : CONN_DISCONNECTED);
-                        }
-                        renderMainUi(false);
-                        renderSettingsUi();
-                    }
-                }
-            }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(AwayMonitorService.ACTION_OWNER_READY);
-        filter.addAction(AwayMonitorService.ACTION_RELEASED);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(awayReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(awayReceiver, filter);
-        awayReceiverRegistered = true;
-    }
-
-    private void unregisterAwayReceiver() {
-        if (!awayReceiverRegistered || awayReceiver == null) return;
-        try { unregisterReceiver(awayReceiver); } catch (RuntimeException ignore) { }
-        awayReceiverRegistered = false;
-    }
-
-    private boolean enqueueAwayTimerCommand(boolean power, int value, String tag) {
-        if (Looper.myLooper() != Looper.getMainLooper() || !bleDirectReady() || ctl == null || fe95 == null
-                || tag == null || !tag.startsWith("away:")
-                || !AwaySettings.matches(this, selectedDeviceMac())) return false;
-        byte[] plain;
-        String what;
-        if (power) {
-            plain = value < 0 ? ctl.buildYglcGetOn() : ctl.buildYglcSetOn(value == 1);
-            what = value < 0 ? "离家计时器GET开关" : "离家计时器SET开关=" + value;
-        } else {
-            plain = value < 0 ? ctl.buildYglcGetDelayOff() : ctl.buildYglcSetDelayOff(value);
-            what = value < 0 ? "离家计时器GET延时" : "离家计时器SET延时=" + value;
-        }
-        Iterator<BleCmd> it = bleCmdQueue.iterator();
-        while (it.hasNext()) if (tag.equals(it.next().key)) it.remove();
-        fe95.cancelPendingMiotBle(tag);
-        bleCmdQueue.addFirst(new BleCmd(tag, plain, what));
-        pumpBleCmd(bleSessionGen);
-        return true;
-    }
-
-    private void discardAwayTimerCommand(final String tag) {
-        if (tag == null) return;
-        Runnable discard = new Runnable() {
-            @Override public void run() {
-                Iterator<BleCmd> it = bleCmdQueue.iterator();
-                while (it.hasNext()) if (tag.equals(it.next().key)) it.remove();
-                if (fe95 != null) fe95.cancelPendingMiotBle(tag);
-                pumpBleCmd(bleSessionGen);
-            }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) discard.run(); else main.post(discard);
-    }
-
-    private void purgeAwayTimerCommands() {
-        Runnable purge = new Runnable() {
-            @Override public void run() {
-                ArrayList<String> tags = new ArrayList<String>();
-                Iterator<BleCmd> it = bleCmdQueue.iterator();
-                while (it.hasNext()) {
-                    String key = it.next().key;
-                    if (key.startsWith("away:")) { tags.add(key); it.remove(); }
-                }
-                if (fe95 != null) for (String tag : tags) fe95.cancelPendingMiotBle(tag);
-                pumpBleCmd(bleSessionGen);
-            }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) purge.run(); else main.post(purge);
     }
 
     private String displayDeviceName() {
@@ -2450,10 +1853,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showDevicePickerDialog() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "离家关灯正在运行或等待取消确认，暂不能切换灯泡", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (cloudLabels.isEmpty()) {
             Toast.makeText(this, "尚无云端灯泡列表，请先登录小米账号", Toast.LENGTH_SHORT).show();
             showLoginDialog();
@@ -2477,10 +1876,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showLoginDialog() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "请先关闭离家关灯并确认原灯泡倒计时已取消，再登录或刷新密钥", Toast.LENGTH_LONG).show();
-            return;
-        }
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = createDarkSheetContainer();
         scroll.addView(root);
@@ -2610,10 +2005,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void showBleScanDialog() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "离家关灯仍绑定原灯泡；请先取消并确认原倒计时", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (!meshKeysReady) {
             Toast.makeText(this, R.string.need_login_first, Toast.LENGTH_SHORT).show();
             return;
@@ -2723,8 +2114,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         dlgDiagLog.setTextColor(0xFFC8D2DC);
         dlgDiagLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         dlgDiagLog.setTypeface(Typeface.MONOSPACE);
-        String allLogs = combinedDiagnosticLogs();
-        dlgDiagLog.setText(allLogs.length() > 0 ? allLogs : "暂无日志");
+        synchronized (traceBuf) {
+            dlgDiagLog.setText(traceBuf.length() > 0 ? traceBuf.toString() : "暂无日志");
+        }
         sv.addView(dlgDiagLog);
         root.addView(sv, svLp);
 
@@ -2736,7 +2128,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        copyText("blebulb_log", combinedDiagnosticLogs(), "通信日志已复制");
+                        copyText("blebulb_log", traceBuf.toString(), "通信日志已复制");
                     }
                 },
                 new View.OnClickListener() {
@@ -2768,17 +2160,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         });
         styleDarkDialogWindow(dlg);
         dlg.show();
-    }
-
-    private String combinedDiagnosticLogs() {
-        String mainLog;
-        synchronized (traceBuf) {
-            mainLog = traceBuf.toString();
-        }
-        String awayLog = AwaySettings.dumpLogs();
-        if (awayLog.isEmpty()) return mainLog;
-        if (mainLog.isEmpty()) return "--- 离家后台服务日志 ---\n" + awayLog;
-        return mainLog + "\n--- 离家后台服务日志 ---\n" + awayLog;
     }
 
     private String redactSecretFields(String rawJson) {
@@ -3345,7 +2726,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 ble.startScan();
             } else if (pendingAutoConnect) {
                 pendingAutoConnect = false;
-                reconcileAwayOnForeground(true);
+                connectSelectedBulb();
             }
         } else {
             pendingAutoConnect = false;
@@ -3421,40 +2802,24 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
             @Override
             public void onMeshDisconnected() {
-                if (ladderAdvancing) return;
-                if (connPolicy.isActive() && connState == CONN_CONNECTING && !miotBleReady) {
-                    trace("connect ladder: gatt dropped on attempt " + connPolicy.attempt());
-                    advanceLadder("gatt-dropped");
-                    return;
-                }
-                resetBleSession();
+                fe95Mode = false;
+                miotLogin = null;
+                specSessionGen++;
+                bleSessionGen++;
+                miotBleReady = false;
+                bleCmdQueue.clear();
+                bleCmdCooling = false;
+                queuedSetOn = false;
+                queuedSetBr = false;
+                queuedSetCt = false;
+                specReady = false;
+                pendingSets.clear();
+                ctl = null;
+                if (fe95 != null) fe95.onDisconnected();
+                node.onDisconnected();
                 onBleDisconnectedUi();
             }
         });
-    }
-
-    private void resetBleSession() {
-        fe95Mode = false;
-        miotLogin = null;
-        specSessionGen++;
-        bleSessionGen++;
-        miotBleReady = false;
-        bleCmdQueue.clear();
-        bleCmdCooling = false;
-        queuedSetOn = false;
-        queuedSetBr = false;
-        queuedSetCt = false;
-        specReady = false;
-        pendingSets.clear();
-        ctl = null;
-        if (fe95 != null) {
-            fe95.onDisconnected();
-            fe95 = null;
-        }
-        if (awayTimer != null) awayTimer.connected(false);
-        if (node != null) node.onDisconnected();
-        main.removeCallbacks(connectTimeoutTask);
-        main.removeCallbacks(delayPollTask);
     }
 
     private void onBleDisconnectedUi() {
@@ -3463,7 +2828,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             public void run() {
                 main.removeCallbacks(connectTimeoutTask);
                 main.removeCallbacks(delayPollTask);
-                main.removeCallbacks(awayAutoReconnectTask);
                 if (!meshKeysReady || currentLtmk.isEmpty()) {
                     connState = CONN_NEED_LOGIN;
                 } else if (!ble.isEnabled()) {
@@ -3473,24 +2837,11 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 }
                 renderMainUi(false);
                 renderSettingsUi();
-                if (foregroundVisible && connState == CONN_DISCONNECTED && AwaySettings.hasWork(MainActivity.this)
-                        && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))) {
-                    main.postDelayed(awayAutoReconnectTask, 600L);
-                }
             }
         });
     }
 
     private void connectSelectedBulb() {
-        String owner = AwaySettings.owner(this);
-        if (AwaySettings.OWNER_SERVICE.equals(owner) || AwaySettings.OWNER_PENDING.equals(owner)) {
-            if (AwayMonitorService.isRunning()) {
-                requestActivityTakeover();
-                return;
-            }
-            AwaySettings.owner(this, AwaySettings.hasWork(this)
-                    ? AwaySettings.OWNER_ACTIVITY : AwaySettings.OWNER_NONE);
-        }
         if (!meshKeysReady || currentLtmk.isEmpty()) {
             connState = CONN_NEED_LOGIN;
             renderMainUi(false);
@@ -3510,11 +2861,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             return;
         }
         String mac = selectedDeviceMac();
-        if (AwaySettings.enabled(this) && (!AwaySettings.matches(this, mac)
-                || !AwaySettings.key(this).equalsIgnoreCase(currentLtmk))) {
-            Toast.makeText(this, "离家关灯已绑定固定灯泡；请先关闭该功能并确认取消，再切换设备或密钥", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (mac.isEmpty()) {
             if (localKeyMode) {
                 Toast.makeText(this, "请扫描并选择灯泡蓝牙设备", Toast.LENGTH_SHORT).show();
@@ -3535,96 +2881,9 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         renderMainUi(false);
         renderSettingsUi();
         main.removeCallbacks(connectTimeoutTask);
-        // 连接阶梯：直连(3.5s) -> 定向扫描(1.2s) -> 带缓存刷新重连(7s)，最坏 11.7s。
-        ConnectionPolicy.Action first = connPolicy.start(mac);
-        if (first == ConnectionPolicy.Action.CONNECT_DIRECT) {
-            trace("connect ladder: attempt 1 direct " + connPolicy.mac());
-            armConnectTimeout(connPolicy.attemptTimeoutMs());
-            ble.connect(connPolicy.mac());
-            return;
-        }
-        trace("connect ladder: invalid mac, direct connect fallback");
-        armConnectTimeout(CONNECT_TIMEOUT_MS);
+        main.postDelayed(connectTimeoutTask, CONNECT_TIMEOUT_MS);
+        trace("direct BLE connect " + mac);
         ble.connect(mac);
-    }
-
-    /** 按当前尝试装好这一次的超时计时器。 */
-    private void armConnectTimeout(long timeoutMs) {
-        main.removeCallbacks(connectTimeoutTask);
-        main.postDelayed(connectTimeoutTask, timeoutMs);
-    }
-
-    /**
-     * 阶梯推进：当前尝试失败后决定下一步。
-     *
-     * @param reason 失败原因，仅用于日志
-     */
-    private void advanceLadder(String reason) {
-        if (ladderAdvancing) return;
-        ladderAdvancing = true;
-        try {
-            main.removeCallbacks(connectTimeoutTask);
-            ConnectionPolicy.Action next = connPolicy.onAttemptFailed();
-            if (next == ConnectionPolicy.Action.SCAN_TARGETED) {
-                final String target = connPolicy.mac();
-                trace("connect ladder: " + reason + ", targeted scan " + target);
-                ble.disconnect();
-                resetBleSession();
-                final int gen = bleSessionGen;
-                ble.startTargetedScan(target, ConnectionPolicy.SCAN_TIMEOUT_MS,
-                        new BleBulbManager.TargetedScanCallback() {
-                            @Override
-                            public void onFound(android.bluetooth.BluetoothDevice device, int rssi) {
-                                main.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (gen != bleSessionGen) return;
-                                        trace("connect ladder: scan hit");
-                                        startRecoverConnect(connPolicy.onScanFound());
-                                    }
-                                });
-                            }
-
-                            @Override
-                            public void onFallback(final String why) {
-                                main.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (gen != bleSessionGen) return;
-                                        trace("connect ladder: scan miss (" + why + ")");
-                                        startRecoverConnect(connPolicy.onScanMissed());
-                                    }
-                                });
-                            }
-                        });
-                return;
-            }
-            if (next == ConnectionPolicy.Action.GIVE_UP) {
-                trace("connect ladder: give up after " + reason);
-                ble.disconnect();
-                resetBleSession();
-                onBleDisconnectedUi();
-                return;
-            }
-            connPolicy.cancel();
-            trace("connect ladder: no action for " + reason);
-        } finally {
-            ladderAdvancing = false;
-        }
-    }
-
-    /** 阶梯第二步：带 GATT 服务缓存刷新的重连。 */
-    private void startRecoverConnect(ConnectionPolicy.Action action) {
-        if (action != ConnectionPolicy.Action.CONNECT_REFRESH) {
-            connPolicy.cancel();
-            onBleDisconnectedUi();
-            return;
-        }
-        String target = connPolicy.mac();
-        trace("connect ladder: attempt 2 refresh " + target);
-        connState = CONN_CONNECTING;
-        armConnectTimeout(connPolicy.attemptTimeoutMs());
-        ble.connect(target, true);
     }
 
     private void startFe95(android.bluetooth.BluetoothGatt g) {
@@ -3731,7 +2990,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                                         }
                                     }
                                 }
-                            }, com.blebulb.app.ble.ConnectionSpeedPolicy.LOGIN_FLOW_RETRY_MS);
+                            }, 300L);
                             break;
                         }
                     }
@@ -3752,25 +3011,14 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             public void onMiotBleReady() {
                 if (ctl == null) return;
                 miotBleReady = true;
-                connPolicy.onConnected();
                 trace("mi.miot.ble ready, querying all YGLC states");
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         main.removeCallbacks(connectTimeoutTask);
-                        main.removeCallbacks(awayAutoReconnectTask);
                         connState = CONN_CONNECTED;
                         renderMainUi(true);
                         renderSettingsUi();
-                        if (awayTimer != null && AwaySettings.hasWork(MainActivity.this)
-                                && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(MainActivity.this))
-                                && AwaySettings.matches(MainActivity.this, selectedDeviceMac())
-                                && AwaySettings.key(MainActivity.this).equalsIgnoreCase(currentLtmk)) {
-                            awayTimer.configure(AwaySettings.enabled(MainActivity.this),
-                                    AwaySettings.cancelling(MainActivity.this), AwaySettings.minutes(MainActivity.this));
-                            awayTimer.connected(true);
-                            awayTimer.tick(android.os.SystemClock.elapsedRealtime());
-                        }
                         dispatchWidgetPower();
                         requestAllYglcState();
                     }
@@ -3780,11 +3028,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             @Override
             public void onMiotBleNotify(byte[] data) {
                 onYglcNotify(data);
-            }
-
-            @Override
-            public void onMiotBleWriteDispatched(String tag) {
-                if (awayTimer != null) awayTimer.dispatched(tag, android.os.SystemClock.elapsedRealtime());
             }
 
             @Override
@@ -3810,7 +3053,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                     trace("FlowPacket ACK timeout after two retries; closing this BLE attempt");
                     main.removeCallbacks(connectTimeoutTask);
                     if (ble != null) ble.disconnect();
-                    resetBleSession();
                     onBleDisconnectedUi();
                     return;
                 }
@@ -3819,7 +3061,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                     scheduleFlowAckRetry(login, client);
                 }
             }
-        }, com.blebulb.app.ble.ConnectionSpeedPolicy.FLOW_ACK_RETRY_MS);
+        }, 900L);
     }
 
     private boolean bleDirectReady() {
@@ -3875,7 +3117,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         else if ("set:2:3".equals(cmd.key)) queuedSetCt = false;
         byte[] enc = ctl.buildEncryptedFrame(cmd.plain);
         trace("ble tx " + cmd.what + " plain=" + MiotMeshControl.hex(cmd.plain));
-        fe95.writeMiotBle(enc, cmd.key);
+        fe95.writeMiotBle(enc);
         bleCmdCooling = true;
         main.postDelayed(new Runnable() {
             @Override
@@ -3884,7 +3126,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
                 bleCmdCooling = false;
                 pumpBleCmd(gen);
             }
-        }, com.blebulb.app.ble.ConnectionSpeedPolicy.BLE_CMD_GAP_MS);
+        }, 400L);
     }
 
     /** 蓝牙直连就绪后读取灯泡全量状态：开关 / 亮度 / 色温 / 延时关灯 / 凌动开关 / 默认状态 */
@@ -3899,10 +3141,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void sendPowerCommand(boolean on) {
-        if (bleDirectReady() && awayTimer != null && AwaySettings.enabled(this)
-                && AwaySettings.OWNER_ACTIVITY.equals(AwaySettings.owner(this))
-                && AwaySettings.matches(this, selectedDeviceMac())
-                && awayTimer.requestPower(on, android.os.SystemClock.elapsedRealtime())) return;
         isOn = on;
         devOn = on ? 1 : 0;
         renderMainUi(true);
@@ -4000,11 +3238,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (awayTimer != null) {
-                        long now = android.os.SystemClock.elapsedRealtime();
-                        if (st.siid == 2 && st.piid == 1) awayTimer.power(st.value, now);
-                        else if (st.siid == 3 && st.piid == 3) awayTimer.timer(st.value, now);
-                    }
                     renderMainUi(true);
                     renderSettingsUi();
                     if (overlayCtSheet.getVisibility() == View.VISIBLE && editingPresetIndex < 0 && !draggingTemp
@@ -4155,10 +3388,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void startPasswordLogin() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (dlgEtUser == null || dlgEtPass == null) return;
         final String user = dlgEtUser.getText().toString().trim();
         final String pass = dlgEtPass.getText().toString();
@@ -4357,10 +3586,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void otpVerify() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
-            return;
-        }
         if (dlgEtOtp == null) return;
         final String code = dlgEtOtp.getText().toString().trim();
         if (code.isEmpty()) {
@@ -4390,10 +3615,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
     }
 
     private void startQrLogin() {
-        if (AwaySettings.hasWork(this) || AwaySettings.OWNER_PENDING.equals(AwaySettings.owner(this))) {
-            Toast.makeText(this, "请先取消离家关灯并确认灯泡倒计时已清除", Toast.LENGTH_LONG).show();
-            return;
-        }
         loginSeq++;
         final int mySeq = loginSeq;
         loggingIn = true;
@@ -4579,10 +3800,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     private void selectCloudDevice(int index) {
         if (index < 0 || index >= cloudAddrs.size()) return;
-        if (AwaySettings.hasWork(this) && index != selectedIndex) {
-            Toast.makeText(this, "离家关灯仍绑定原灯泡；请先确认关闭并取消原倒计时", Toast.LENGTH_LONG).show();
-            return;
-        }
         selectedIndex = index;
         selectedDst = cloudAddrs.get(index);
         selectedModel = index < cloudLabels.size() ? cloudLabels.get(index) : "";
@@ -4602,10 +3819,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     /** 导入已有 gatt_ltmk；只保存 64 位密钥和设备描述，不把原始 JSON 写入日志。 */
     private void importLocalLtmk(Uri uri) {
-        if (AwaySettings.hasWork(this)) {
-            Toast.makeText(this, "请先关闭离家关灯并确认原灯泡倒计时已取消", Toast.LENGTH_LONG).show();
-            return;
-        }
         try {
             InputStream is = getContentResolver().openInputStream(uri);
             if (is == null) throw new Exception("无法读取选择的文件");
@@ -4849,12 +4062,6 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
 
     @Override
     public void onDisconnected() {
-        if (ladderAdvancing) return;
-        if (connPolicy.isActive() && connState == CONN_CONNECTING && !miotBleReady) {
-            trace("connect ladder: gatt disconnected on attempt " + connPolicy.attempt());
-            advanceLadder("gatt-dropped");
-            return;
-        }
         trace("BLE GATT disconnected");
         onBleDisconnectedUi();
     }
@@ -4865,13 +4072,7 @@ public class MainActivity extends Activity implements BleBulbManager.Listener, M
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (miotBleReady) return;
-                if (ladderAdvancing) return;
-                if (connPolicy.isActive() && connState == CONN_CONNECTING) {
-                    advanceLadder("error");
-                    return;
-                }
-                if (connState == CONN_CONNECTING) {
+                if (!miotBleReady && connState == CONN_CONNECTING) {
                     main.removeCallbacks(connectTimeoutTask);
                     connState = ble.isEnabled() ? CONN_DISCONNECTED : CONN_BLE_OFF;
                     renderMainUi(false);

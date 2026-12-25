@@ -60,9 +60,7 @@ public class MiotMeshLogin {
     private byte[] ltmk;           // 32 字节（云端 gatt_ltmk）
 
     private int state = 0;
-    private int a4Retries = 0;
     private int flowRetries = 0;
-    private int authFlowRetries = 0;
 
     public MiotMeshLogin(Listener l) {
         this.listener = l;
@@ -80,28 +78,16 @@ public class MiotMeshLogin {
         return devicePubRaw;
     }
 
-    public int getState() {
-        return state;
-    }
-
     public boolean isComplete() {
         return state >= 11;
-    }
-
-    public boolean isWaitingForA4Response() {
-        return state == 0;
-    }
-
-    public boolean isWaitingForInitialResponse() {
-        return state == 2;
     }
 
     public boolean isWaitingForFlowAck() {
         return state == 3;
     }
 
-    public boolean isWaitingForAuthFlowAck() {
-        return state == 5;
+    public boolean isWaitingForInitialResponse() {
+        return state == 2;
     }
 
     /** 生成客户端 P-256 密钥对，返回 64 字节裸公钥（x||y） */
@@ -179,20 +165,21 @@ public class MiotMeshLogin {
     public byte[] start() throws Exception {
         generateKeyPair();
         state = 0;
-        a4Retries = 0;
         flowRetries = 0;
-        authFlowRetries = 0;
         return new byte[]{(byte) 0xA4};
     }
 
     /**
      * 处理一条通知（来自 0010 或 0016），返回要写回的帧列表（可能多条）。
+     * 返回 null/空表示只记录、等待下一条。
      */
     public java.util.List<byte[]> notify(boolean from0010, byte[] data) {
+        // 简化：用 List 返回写操作；为便于调用方处理，把 0010/0016 合并成一个列表
         java.util.List<byte[]> out = new java.util.ArrayList<>();
         if (data == null || data.length == 0) return out;
 
         if (from0010) {
+            // 0010 通知：a4 流程里可能是 04/51 等
             if (data.length >= 1 && (data[0] & 0xFF) == 0x51) {
                 state = 11;
                 listener.onLog("0010 51 -> 登录完成");
@@ -203,6 +190,7 @@ public class MiotMeshLogin {
 
         // 0016 通知
         if (state == 0) {
+            // 00 00 04 00 06 f2 -> 写 00 00 05 00 06 f2
             if (data.length >= 6 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x04 && data[3] == 0x00) {
                 byte[] w = new byte[]{0x00, 0x00, 0x05, 0x00, data[4], data[5]};
                 out.add(w);
@@ -211,6 +199,7 @@ public class MiotMeshLogin {
             return out;
         }
         if (state == 1) {
+            // 00 00 04 01 + f2*f2... -> 回 00 00 05 01 + 同样数据；然后写 0010 50000000
             if (data.length >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x04 && data[3] == 0x01) {
                 byte[] w = new byte[data.length];
                 w[0] = 0x00; w[1] = 0x00; w[2] = 0x05; w[3] = 0x01;
@@ -222,12 +211,14 @@ public class MiotMeshLogin {
             return out;
         }
         if (state == 2) {
+            // 等设备对 0010 的响应（任意 0010 通知）或超时后发 FlowPacket
             listener.onLog("state2: 收到通知 while waiting 0010 resp");
             out.add(new byte[]{0x00, 0x00, 0x00, 0x03, 0x01, 0x00}); // FlowPacket pkgType=3
             state = 3;
             return out;
         }
         if (state == 3) {
+            // ACK status=1 -> 写 DataPacket(0100 + 客户端公钥)
             if (data.length >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
                 byte[] w = new byte[2 + 64];
                 w[0] = 0x01; w[1] = 0x00;
@@ -238,12 +229,14 @@ public class MiotMeshLogin {
             return out;
         }
         if (state == 4) {
+            // ACK -> 等设备公钥帧
             if (data.length >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
                 state = 40;
             }
             return out;
         }
         if (state == 40) {
+            // 00 00 02 03 + 64B 设备公钥
             if (data.length >= 68 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x02) {
                 byte[] devPub = new byte[64];
                 System.arraycopy(data, 4, devPub, 0, 64);
@@ -260,6 +253,7 @@ public class MiotMeshLogin {
             return out;
         }
         if (state == 5) {
+            // ACK -> 写认证 blob
             if (data.length >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
                 byte[] blob = buildAuthBlob();
                 if (blob == null) {
@@ -275,6 +269,7 @@ public class MiotMeshLogin {
             return out;
         }
         if (state == 6) {
+            // ACK -> 等 0010 的 51
             if (data.length >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
                 state = 7;
             }
@@ -283,25 +278,17 @@ public class MiotMeshLogin {
         return out;
     }
 
-    /** 握手超时重试：state 0 重发 A4（1次）；state 2 发 FlowPacket(3)；state 3/5 重试 FlowPacket（各最多2次）。 */
+    /** 等待 0010 响应超时：若仍停在 state 2，则发 FlowPacket */
     public java.util.List<byte[]> onTimeout() {
         java.util.List<byte[]> out = new java.util.ArrayList<>();
-        if (state == 0 && a4Retries < 1) {
-            a4Retries++;
-            listener.onLog("state0 A4 timeout -> retry " + a4Retries);
-            out.add(new byte[]{(byte) 0xA4});
-        } else if (state == 2) {
-            listener.onLog("state2 timeout -> 发 FlowPacket(3)");
+        if (state == 2) {
+            listener.onLog("state2 timeout -> 发 FlowPacket");
             out.add(new byte[]{0x00, 0x00, 0x00, 0x03, 0x01, 0x00});
             state = 3;
         } else if (state == 3 && flowRetries < 2) {
             flowRetries++;
-            listener.onLog("state3 FlowPacket(3) ACK timeout -> retry " + flowRetries);
+            listener.onLog("state3 FlowPacket ACK timeout -> retry " + flowRetries);
             out.add(new byte[]{0x00, 0x00, 0x00, 0x03, 0x01, 0x00});
-        } else if (state == 5 && authFlowRetries < 2) {
-            authFlowRetries++;
-            listener.onLog("state5 FlowPacket(5) ACK timeout -> retry " + authFlowRetries);
-            out.add(new byte[]{0x00, 0x00, 0x00, 0x05, 0x01, 0x00});
         }
         return out;
     }

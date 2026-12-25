@@ -398,61 +398,6 @@
                         android:background="#FF252525" />
 
                     <LinearLayout
-                        android:id="@+id/row_away"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="78dp"
-                        android:gravity="center_vertical"
-                        android:paddingStart="18dp"
-                        android:paddingEnd="16dp"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp"
-                        android:orientation="horizontal">
-
-                        <com.blebulb.app.ui.MiIconView
-                            android:id="@+id/iv_away_icon"
-                            android:layout_width="46dp"
-                            android:layout_height="46dp" />
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="18dp"
-                            android:layout_marginEnd="8dp"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="离家自动关灯"
-                                android:textColor="#FFF0F0F0"
-                                android:textSize="16sp" />
-                            <TextView
-                                android:id="@+id/tv_away_summary"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="3dp"
-                                android:textColor="#FFB5B5B5"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <Switch
-                            android:id="@+id/sw_away_main"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:minHeight="48dp"
-                            android:saveEnabled="false"
-                            android:contentDescription="离家自动关灯" />
-                    </LinearLayout>
-
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1px"
-                        android:layout_marginStart="82dp"
-                        android:layout_marginEnd="18dp"
-                        android:background="#FF252525" />
-
-                    <LinearLayout
                         android:id="@+id/row_scene"
                         android:layout_width="match_parent"
                         android:layout_height="78dp"
@@ -839,51 +784,6 @@
                         android:layout_marginStart="18dp"
                         android:layout_marginEnd="18dp"
                         android:background="#FF252525" />
-
-                    <LinearLayout
-                        android:id="@+id/set_row_away_monitor"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:minHeight="70dp"
-                        android:orientation="horizontal"
-                        android:paddingStart="18dp"
-                        android:paddingTop="10dp"
-                        android:paddingEnd="16dp"
-                        android:paddingBottom="10dp">
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginEnd="12dp"
-                            android:layout_weight="1"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="离家自动关灯（实验）"
-                                android:textColor="#FFF0F0F0"
-                                android:textSize="15sp" />
-
-                            <TextView
-                                android:id="@+id/tv_away_status"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="3dp"
-                                android:text="默认关闭；后台续期尽力而为"
-                                android:textColor="#FF7A7A7A"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <Switch
-                            android:id="@+id/sw_away_monitor"
-                            android:layout_width="wrap_content"
-                            android:contentDescription="离家自动关灯"
-                            android:saveEnabled="false"
-                            android:minHeight="48dp"
-                            android:layout_height="wrap_content" />
-                    </LinearLayout>
 
                     <!-- 默认状态（通电状态） -->
                     <LinearLayout

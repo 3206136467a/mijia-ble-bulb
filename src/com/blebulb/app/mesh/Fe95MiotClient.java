@@ -5,12 +5,8 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
 
 import java.util.ArrayDeque;
-import java.util.Iterator;
 import java.util.UUID;
 
 /**
@@ -20,12 +16,10 @@ import java.util.UUID;
  *   0x0010  prepare 通道（写 + notify）
  *   0x0016  main 通道（写 + notify）
  *
- * 架构优化：
- * - 修复 Android 13+/14+ writeDescriptor 新 API 路径与 requestMtu(247) 无回调挂死（增加 1.2s MTU 看门狗）
- * - 缩短帧间硬等待（空闲时 0ms 立即发出，连续帧 12ms 间隔），显著缩短握手与读取耗时
- * - 增加单次 GATT 写操作 3.5s 看门狗，防止底层回调丢失导致队列永久卡死
- * - onDisconnected 彻底清理本实例挂起的定时回调，避免旧实例污染新连接
- * - 增加 onFe95WriteComplete(tag, status) 回调，精准触发 state==2 FlowPacket 计时
+ * 所有 GATT 操作严格串行（Android BLE 同一时刻只允许一个未完成操作）：
+ *   1) 依次写 0010 / 0016 的 CCCD 开启通知
+ *   2) 全部完成后才回调 onFe95Ready()
+ *   3) write10/write16 进入队列，onCharacteristicWrite 回调后再发下一帧
  */
 public class Fe95MiotClient {
 
@@ -34,12 +28,9 @@ public class Fe95MiotClient {
         void onFe95Notify(byte[] data, boolean from0010);
         void onFe95Error(String msg);
         void onFe95Log(String line);
-        /** 可选：某帧写入完成（默认空实现，旧调用方无需改动）。 */
-        default void onFe95WriteComplete(String tag, int status) { }
         /** mi.miot.ble 0102 通知订阅完成后回调 */
         void onMiotBleReady();
         void onMiotBleNotify(byte[] data);
-        void onMiotBleWriteDispatched(String tag);
         /** FE95 001b 通知：MIoT Spec v2 数据通道（sessionKey AES-CCM 加密） */
         void onMiotSpecNotify(byte[] data);
     }
@@ -53,83 +44,23 @@ public class Fe95MiotClient {
     public static final UUID CHR_MIOT_WRITE = UUID.fromString("00000101-0065-6c62-2e74-6f696d2e696d");
     public static final UUID CHR_MIOT_NOTIFY = UUID.fromString("00000102-0065-6c62-2e74-6f696d2e696d");
     public static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
-
-    private static final long MIN_OP_GAP_MS = com.blebulb.app.ble.ConnectionSpeedPolicy.OP_GAP_MS;
-    private static final long OP_STALL_TIMEOUT_MS = 3500L;
-    private static final long MTU_WATCHDOG_MS = com.blebulb.app.ble.ConnectionSpeedPolicy.MTU_WATCHDOG_MS;
+    private static String hex(byte[] b) { if (b == null) return "null"; StringBuilder sb = new StringBuilder(); for (byte x : b) sb.append(String.format("%02x", x & 0xFF)); return sb.toString(); }
 
     private final Callback cb;
-    private final Handler main = new Handler(Looper.getMainLooper());
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic c10, c16, c1a, c1b;
+    /** mi.miot.ble 服务（128-bit UUID 6d692e6d696f742e626c65...）的写/通知特征 */
     private BluetoothGattCharacteristic cMiotWrite, cMiotNotify;
     private boolean miotBleFound = false;
     private boolean miotSubscribed = false;
     private boolean activeIsMiot = false;
-    private String activeWhat = "";
-    private boolean mtuRequested = false;
-    private boolean fe95ReadyDelivered = false;
-    private boolean disconnected = false;
-    private long lastOpCompletedAtMs = 0L;
-
-    private static final class Op {
-        final BluetoothGattCharacteristic chr;
-        final byte[] data;      // null = 写 CCCD 开启通知
-        final BluetoothGattDescriptor desc;
-        final String what;
-
-        Op(BluetoothGattCharacteristic chr, byte[] data, BluetoothGattDescriptor desc, String what) {
-            this.chr = chr;
-            this.data = data;
-            this.desc = desc;
-            this.what = what;
-        }
-    }
-
-    private final ArrayDeque<Op> queue = new ArrayDeque<>();
-    private boolean busy = false;
-    private boolean scheduled = false;
-
-    private final Runnable pumpTask = new Runnable() {
-        @Override
-        public void run() {
-            scheduled = false;
-            if (!disconnected) doPump();
-        }
-    };
-
-    private final Runnable opWatchdogTask = new Runnable() {
-        @Override
-        public void run() {
-            if (disconnected || !busy) return;
-            String stuck = activeWhat;
-            busy = false;
-            activeIsMiot = false;
-            activeWhat = "";
-            cb.onFe95Error("GATT 写入超时 " + stuck);
-        }
-    };
-
-    private final Runnable mtuWatchdogTask = new Runnable() {
-        @Override
-        public void run() {
-            if (disconnected || fe95ReadyDelivered) return;
-            cb.onFe95Log("MTU 协商超时，继续启动握手");
-            deliverFe95Ready();
-        }
-    };
-
-    public Fe95MiotClient(Callback cb) {
-        this.cb = cb;
-    }
 
     public BluetoothGattCharacteristic getMiotBleWrite() { return cMiotWrite; }
     public BluetoothGattCharacteristic getMiot1a() { return c1a; }
     public BluetoothGattCharacteristic get0016() { return c16; }
-    public BluetoothGattCharacteristic getChar10() { return c10; }
-    public BluetoothGattCharacteristic getChar16() { return c16; }
     public boolean hasMiotBle() { return miotBleFound; }
 
+    /** 在 g 上找 mi.miot.ble 服务（UUID 字符串 00000100-0065-6c62-2e74-6f696d2e696d） */
     private void findMiotBle(BluetoothGatt g) {
         BluetoothGattService s = g.getService(SVC_MIOT_BLE);
         if (s == null) return;
@@ -145,6 +76,7 @@ public class Fe95MiotClient {
                 cMiotNotify = ch;
             }
         }
+        // 兜底：若某固件使用非 0101/0102 UUID，再按属性匹配且不覆盖精确匹配
         for (BluetoothGattCharacteristic ch : s.getCharacteristics()) {
             int props = ch.getProperties();
             boolean canWrite = (props & (BluetoothGattCharacteristic.PROPERTY_WRITE
@@ -157,10 +89,7 @@ public class Fe95MiotClient {
     }
 
     public void subscribeMiotBle() {
-        if (disconnected || cMiotNotify == null || gatt == null) {
-            cb.onFe95Error("无法订阅 miot-ble 通知");
-            return;
-        }
+        if (cMiotNotify == null || gatt == null) return;
         if (miotSubscribed) {
             cb.onMiotBleReady();
             return;
@@ -181,40 +110,59 @@ public class Fe95MiotClient {
         enqueue(new Op(cMiotWrite, data, null, "miotble"));
     }
 
-    public boolean writeMiotBle(byte[] data) {
-        return writeMiotBle(data, "miotble");
+    public void writeMiotBle(byte[] data) {
+        if (cMiotWrite == null) { cb.onFe95Error("无 miot-ble 写特征"); return; }
+        enqueue(new Op(cMiotWrite, data, null, "miotble"));
     }
 
-    public boolean writeMiotBle(byte[] data, String tag) {
-        if (disconnected || cMiotWrite == null || data == null || gatt == null) {
-            cb.onFe95Error("无 miot-ble 写特征");
-            return false;
+    // 串行队列
+    private static final class Op {
+        final BluetoothGattCharacteristic chr;
+        final byte[] data;      // null = 写 CCCD 开启通知
+        final BluetoothGattDescriptor desc;
+        final String what;
+
+        Op(BluetoothGattCharacteristic chr, byte[] data, BluetoothGattDescriptor desc, String what) {
+            this.chr = chr;
+            this.data = data;
+            this.desc = desc;
+            this.what = what;
         }
-        enqueue(new Op(cMiotWrite, data, null, tag == null ? "miotble" : tag));
-        return true;
     }
 
-    public void cancelPendingMiotBle(String tag) {
-        if (tag == null) return;
-        Iterator<Op> it = queue.iterator();
-        while (it.hasNext()) {
-            Op op = it.next();
-            if (op.chr == cMiotWrite && tag.equals(op.what)) it.remove();
-        }
+    private final ArrayDeque<Op> queue = new ArrayDeque<>();
+    private boolean busy = false;
+
+    public Fe95MiotClient(Callback cb) {
+        this.cb = cb;
+    }
+
+    public BluetoothGattCharacteristic getChar10() {
+        return c10;
+    }
+
+    public BluetoothGattCharacteristic getChar16() {
+        return c16;
     }
 
     public boolean onServicesDiscovered(BluetoothGatt g) {
         this.gatt = g;
-        this.disconnected = false;
         requestHighConnectionPriority();
         BluetoothGattService svc = g.getService(SVC_FE95);
         if (svc == null) return false;
+        for (BluetoothGattService s : g.getServices()) {
+            cb.onFe95Log("svc " + s.getUuid().toString());
+        }
         findMiotBle(g);
+        for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
+            cb.onFe95Log("FE95 chr " + ch.getUuid().toString().substring(0, 8)
+                    + " props=0x" + Integer.toHexString(ch.getProperties()));
+        }
         c10 = svc.getCharacteristic(CHR_0010);
         c16 = svc.getCharacteristic(CHR_0016);
         c1a = svc.getCharacteristic(CHR_001A);
         c1b = svc.getCharacteristic(CHR_001B);
-        cb.onFe95Log("FE95 miotBle=" + miotBleFound + " c1a=" + (c1a != null) + " c1b=" + (c1b != null));
+        cb.onFe95Log("spec v2 c1a=" + (c1a != null) + " c1b=" + (c1b != null));
         if (c10 == null || c16 == null) {
             cb.onFe95Error("FE95 缺少 0010/0016 特征");
             return false;
@@ -228,6 +176,7 @@ public class Fe95MiotClient {
             cb.onFe95Error("enableNotification: " + e);
             return false;
         }
+        // 依次开启各特征 CCCD 通知（严格串行）
         enqueue(new Op(c10, null, c10.getDescriptor(CCCD), "cccd10"));
         enqueue(new Op(c16, null, c16.getDescriptor(CCCD), "cccd16"));
         if (!miotBleFound && c1a != null) enqueue(new Op(c1a, null, c1a.getDescriptor(CCCD), "cccd1a"));
@@ -239,25 +188,29 @@ public class Fe95MiotClient {
     }
 
     private void enqueue(Op op) {
-        if (disconnected) return;
         queue.addLast(op);
         pump();
     }
 
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean scheduled = false;
+
+    /** 发送队首操作（每帧间隔 40ms，给设备处理时间） */
     private void pump() {
-        if (disconnected || busy || scheduled || queue.isEmpty()) return;
-        long since = SystemClock.elapsedRealtime() - lastOpCompletedAtMs;
-        long delay = (lastOpCompletedAtMs == 0L || since >= MIN_OP_GAP_MS) ? 0L : (MIN_OP_GAP_MS - since);
+        if (busy || scheduled) return;
+        if (queue.isEmpty()) return;
         scheduled = true;
-        if (delay == 0L) {
-            main.post(pumpTask);
-        } else {
-            main.postDelayed(pumpTask, delay);
-        }
+        MAIN.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                scheduled = false;
+                doPump();
+            }
+        }, 40);
     }
 
     private void doPump() {
-        if (disconnected || busy) return;
+        if (busy) return;
         Op op = queue.pollFirst();
         if (op == null) return;
         if (gatt == null) {
@@ -265,39 +218,26 @@ public class Fe95MiotClient {
             return;
         }
         busy = true;
-        activeWhat = op.what;
-        main.removeCallbacks(opWatchdogTask);
-        main.postDelayed(opWatchdogTask, OP_STALL_TIMEOUT_MS);
         try {
             if (op.data == null) {
+                // 写 CCCD
                 if (op.desc == null) {
                     cb.onFe95Log(op.what + " 无 CCCD 描述符，跳过");
-                    main.removeCallbacks(opWatchdogTask);
                     busy = false;
-                    activeWhat = "";
-                    lastOpCompletedAtMs = SystemClock.elapsedRealtime();
-                    if (op.chr == cMiotNotify) {
-                        miotSubscribed = true;
-                        cb.onMiotBleReady();
-                    }
                     pump();
                     return;
                 }
+                op.desc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 activeIsMiot = (op.chr == cMiotNotify);
                 boolean ok;
                 if (Build.VERSION.SDK_INT >= 33) {
-                    ok = gatt.writeDescriptor(op.desc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                            == BluetoothGatt.GATT_SUCCESS;
+                    ok = gatt.writeDescriptor(op.desc);
                 } else {
-                    op.desc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                     ok = gatt.writeDescriptor(op.desc);
                 }
                 cb.onFe95Log(op.what + " writeDescriptor ok=" + ok);
                 if (!ok) {
-                    main.removeCallbacks(opWatchdogTask);
                     busy = false;
-                    activeIsMiot = false;
-                    activeWhat = "";
                     cb.onFe95Error(op.what + " writeDescriptor 失败");
                 }
             } else {
@@ -306,6 +246,7 @@ public class Fe95MiotClient {
                 int props = op.chr.getProperties();
                 int wt;
                 if (op.chr == cMiotWrite && (props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                    // 官方插件对 0101 固定使用 writeWithoutResponse
                     wt = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
                 } else if ((props & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
                     wt = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
@@ -321,82 +262,51 @@ public class Fe95MiotClient {
                 }
                 cb.onFe95Log("write " + op.what + " wt=" + wt + " len=" + op.data.length + " ok=" + ok);
                 if (!ok) {
-                    main.removeCallbacks(opWatchdogTask);
                     busy = false;
-                    activeIsMiot = false;
-                    activeWhat = "";
                     cb.onFe95Error("FE95 写失败 " + op.what);
-                } else if (op.chr == cMiotWrite) {
-                    cb.onMiotBleWriteDispatched(op.what);
                 }
             }
         } catch (Exception e) {
-            main.removeCallbacks(opWatchdogTask);
             busy = false;
-            activeIsMiot = false;
-            activeWhat = "";
             cb.onFe95Error("FE95 写异常 " + op.what + ": " + e);
         }
     }
 
+    /** 在外部 onDescriptorWrite 回调里调用 */
     public void onDescriptorWrite(int status) {
-        if (disconnected) return;
-        main.removeCallbacks(opWatchdogTask);
-        cb.onFe95Log("descriptorWrite " + activeWhat + " status=" + status);
-        boolean wasMiot = activeIsMiot;
+        cb.onFe95Log("descriptorWrite status=" + status);
         busy = false;
-        activeIsMiot = false;
-        activeWhat = "";
-        lastOpCompletedAtMs = SystemClock.elapsedRealtime();
-
-        if (status != BluetoothGatt.GATT_SUCCESS) {
-            cb.onFe95Error("CCCD 写入失败 status=" + status);
-            return;
-        }
-        if (wasMiot) {
+        if (activeIsMiot) {
+            activeIsMiot = false;
             miotSubscribed = true;
-            cb.onFe95Log("miot-ble subscribed");
+            cb.onFe95Log("miot-ble subscribed status=" + status);
             cb.onMiotBleReady();
             pump();
             return;
         }
         if (queue.isEmpty()) {
             if (!mtuRequested) {
+                // 全部 CCCD 写完 -> 请求 MTU 247（后面需要 242 字节回显）
                 mtuRequested = true;
-                boolean ok = false;
                 if (gatt != null) {
-                    try {
-                        ok = gatt.requestMtu(247);
-                    } catch (Exception e) {
-                        cb.onFe95Log("requestMtu 异常: " + e.getClass().getSimpleName());
-                    }
-                }
-                cb.onFe95Log("requestMtu(247) ok=" + ok);
-                if (!ok) {
-                    deliverFe95Ready();
-                } else {
-                    main.removeCallbacks(mtuWatchdogTask);
-                    main.postDelayed(mtuWatchdogTask, MTU_WATCHDOG_MS);
+                    boolean ok = gatt.requestMtu(247);
+                    cb.onFe95Log("requestMtu(247) ok=" + ok);
                 }
             } else {
-                deliverFe95Ready();
+                cb.onFe95Log("全部 CCCD 写入完成，FE95 就绪");
+                cb.onFe95Ready();
             }
         } else {
             pump();
         }
     }
 
-    public void onMtuChanged(int mtu, int status) {
-        if (disconnected) return;
-        main.removeCallbacks(mtuWatchdogTask);
-        cb.onFe95Log("MTU 协商完成 mtu=" + mtu + " status=" + status);
-        deliverFe95Ready();
-    }
+    private boolean mtuRequested = false;
 
-    private void deliverFe95Ready() {
-        if (disconnected || fe95ReadyDelivered) return;
-        fe95ReadyDelivered = true;
-        cb.onFe95Log("FE95 通道就绪");
+    /** 在外部 onMtuChanged 回调里调用 */
+    public void onMtuChanged(int mtu, int status) {
+        cb.onFe95Log("MTU 协商完成 mtu=" + mtu + " status=" + status);
+        cb.onFe95Log("全部 CCCD 写入完成，FE95 就绪");
         cb.onFe95Ready();
     }
 
@@ -410,42 +320,31 @@ public class Fe95MiotClient {
         }
     }
 
+    /** 在外部 onCharacteristicWrite 回调里调用 */
     public void onCharacteristicWrite(int status) {
-        if (disconnected) return;
-        main.removeCallbacks(opWatchdogTask);
-        String completedTag = activeWhat;
-        cb.onFe95Log("characteristicWrite " + completedTag + " status=" + status);
+        cb.onFe95Log("characteristicWrite status=" + status);
         busy = false;
         activeIsMiot = false;
-        activeWhat = "";
-        lastOpCompletedAtMs = SystemClock.elapsedRealtime();
-        cb.onFe95WriteComplete(completedTag, status);
-        if (status != BluetoothGatt.GATT_SUCCESS) {
-            cb.onFe95Error("特征写入失败 " + completedTag + " status=" + status);
-            return;
-        }
         pump();
     }
 
     public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-        if (disconnected || c == null) return;
         if (value == null) value = c.getValue();
-        UUID cu = c.getUuid();
-        if (cu.equals(CHR_0010) || cu.equals(CHR_0016)) {
-            cb.onFe95Log("notify " + (cu.equals(CHR_0010) ? "0010 " : "0016 ")
+        String shortUuid = c.getUuid().toString().substring(4, 8);
+        if (c.getUuid().equals(CHR_0010) || c.getUuid().equals(CHR_0016)) {
+            cb.onFe95Log("notify " + (c.getUuid().equals(CHR_0010) ? "0010 " : "0016 ")
                     + (value == null ? "null" : toHex(value)));
-            cb.onFe95Notify(value, cu.equals(CHR_0010));
-        } else if (c1a != null && cu.equals(c1a.getUuid())) {
+            cb.onFe95Notify(value, c.getUuid().equals(CHR_0010));
+        } else if (c1a != null && c.getUuid().equals(c1a.getUuid())) {
             cb.onFe95Log("notify 001a " + (value == null ? "null" : toHex(value)));
             cb.onMiotBleNotify(value == null ? new byte[0] : value);
-        } else if (c1b != null && cu.equals(c1b.getUuid())) {
+        } else if (c1b != null && c.getUuid().equals(c1b.getUuid())) {
             cb.onFe95Log("notify 001b " + (value == null ? "null" : toHex(value)));
             cb.onMiotSpecNotify(value == null ? new byte[0] : value);
-        } else if (cMiotNotify != null && cu.equals(cMiotNotify.getUuid())) {
+        } else if (cMiotNotify != null && c.getUuid().equals(cMiotNotify.getUuid())) {
             cb.onFe95Log("notify miotble " + (value == null ? "null" : toHex(value)));
             cb.onMiotBleNotify(value == null ? new byte[0] : value);
         } else {
-            String shortUuid = cu.toString().substring(4, 8);
             cb.onFe95Log("notify " + shortUuid + " " + (value == null ? "null" : toHex(value)));
         }
     }
@@ -457,21 +356,14 @@ public class Fe95MiotClient {
     }
 
     public void write10(byte[] data) {
-        write10(data, "0010");
-    }
-
-    public void write10(byte[] data, String tag) {
-        enqueue(new Op(c10, data, null, tag == null ? "0010" : tag));
+        enqueue(new Op(c10, data, null, "0010"));
     }
 
     public void write16(byte[] data) {
-        write16(data, "0016");
+        enqueue(new Op(c16, data, null, "0016"));
     }
 
-    public void write16(byte[] data, String tag) {
-        enqueue(new Op(c16, data, null, tag == null ? "0016" : tag));
-    }
-
+    /** 登录后的 MIoT 加密数据帧写到 001a */
     public void write1a(byte[] data) {
         if (c1a == null) {
             cb.onFe95Error("无 001a 特征");
@@ -481,18 +373,10 @@ public class Fe95MiotClient {
     }
 
     public void onDisconnected() {
-        disconnected = true;
-        main.removeCallbacks(pumpTask);
-        main.removeCallbacks(opWatchdogTask);
-        main.removeCallbacks(mtuWatchdogTask);
         busy = false;
-        scheduled = false;
         queue.clear();
         miotSubscribed = false;
         activeIsMiot = false;
-        activeWhat = "";
         mtuRequested = false;
-        fe95ReadyDelivered = false;
-        gatt = null;
     }
 }

@@ -1,13 +1,13 @@
 {
-  "tag_name": "v1.0.19",
-  "version_name": "1.0.19",
-  "version_code": 20,
-  "title": "灯泡 v1.0.19",
-  "changelog": "release: v1.0.19 faster BLE connection\n- Connection ladder shortened: direct 3.5s -> targeted scan 1.2s -> refresh reconnect 7s (worst 11.7s, was 18s)\n- New ConnectionSpeedPolicy: YGLC gap 400ms->160ms, 0x50 retry 300ms->160ms, flow-ack retry 900ms->520ms, MTU watchdog 1200ms->650ms, GATT frame gap 12ms->8ms\n- Away/foreground handoff reconnect wait 5s->0.6s; allow reconnect from OWNER_NONE; reset conn state before immediate reconnect\n- build.cfg bumped to version_name=1.0.19 / version_code=20\n- JVM self-tests: ConnectionPolicySelfTest PASS=23 FAIL=0, WidgetPowerSelfTest PASS=6 FAIL=0, AwayTimerSelfTest OK\n- Real-device install/BLE timing NOT run (ADB offline)",
-  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.19",
-  "apk_name": "ble-bulb-1.0.19.apk",
-  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.19/ble-bulb-1.0.19.apk",
-  "apk_size": 177660,
-  "sha256": "467c72b7f1dadb2e1f139c2f58d5454d513c23b510243c0a965363b29329fb45",
-  "published_at": "2026-12-25T15:10:33Z"
+  "tag_name": "v1.0.16",
+  "version_name": "1.0.16",
+  "version_code": 17,
+  "title": "灯泡 v1.0.16",
+  "changelog": "release: v1.0.16 background widget BLE control",
+  "html_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.16",
+  "apk_name": "ble-bulb-1.0.16.apk",
+  "apk_url": "https://github.com/3206136467a/mijia-ble-bulb/releases/download/v1.0.16/ble-bulb-1.0.16.apk",
+  "apk_size": 148988,
+  "sha256": "46b44fcc26596eec7344043e447d57c46abb929bf228ee901a65462ddce7dec9",
+  "published_at": "2026-12-21T15:25:58Z"
 }

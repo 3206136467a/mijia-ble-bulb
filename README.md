@@ -13,7 +13,6 @@
   - 延时关灯 0–60 分钟 (`03 03`)、凌动™开关 (`03 05`)、通电默认状态 (`03 0B`)
   - 小米账号登录（账号密码 / 短信 OTP / 米家扫码）：复用 OTP `identity_session/context`、支持图形验证码输入、展示 70022 会话诊断；本地持久化会话并自动拉取 `gatt_ltmk` 与设备列表
 - **桌面快捷组件**：两格宽的主屏小组件，分别提供“开灯”和“关灯”；点击后由 `connectedDevice` 前台服务直接连接已保存设备并发送明确电源指令，不启动主界面，也不依赖当前灯光状态。通知显示连接和执行结果；组件操作需要先在 App 中完成设备配置并授予蓝牙连接权限。YGLC 帧构造和通知解析可用 `tests/WidgetPowerSelfTest.java` 做 JVM 自测。
-- **离家自动关灯（实验）**：固定绑定已选灯泡，每 30 秒核对并续写灯泡自身 2–10 分钟倒计时；只在真实回读确认灯泡已开时续期，灯泡关闭时只轮询、不自动开灯。手动关灯会清除并回读设备倒计时；前后台交接使用同一个 BLE 前台服务。Android Doze、厂商省电策略、蓝牙断连或服务被系统停止时仍可能中断，页面和通知会显示最后确认状态。
 - **GitHub 自动更新**
   - 启动时静默检查（可在「设置 -> 应用更新」中开关），也支持手动检查更新
   - 三层查询兜底：GitHub Releases REST API → 仓库 `raw` `update.json` → `/releases/latest` 302 重定向解析
@@ -87,14 +86,6 @@
 - YGLC 开关帧、GET、开/关通知和截断色温通知的 JVM 自测 `PASS=6 FAIL=0`；本地 APK 编译、签名与 zipalign 检查通过。GitHub Actions Release 已成功，并将同一 APK 的版本、大小和 SHA-256 写入 `update.json`。
 - 当前 ADB 无在线手机，本轮未真机安装或点击组件，实体灯泡上的后台直连行为尚待真机实测。
 
-## v1.0.17 本地工作副本（离家倒计时续期，实验/未发布）
-
-- `build.cfg`：versionName `1.0.17` / versionCode `18`。新增主界面离家开关、固定设备绑定、灯泡倒计时续期/回读、取消确认、后台连接交接和前台服务通知。
-- JVM 自测：桌面组件协议 `PASS=6 FAIL=0`；离家计时器 `AwayTimerSelfTest OK`，覆盖设备状态回读、关灯不自动开灯、手动关灯清倒计时（拒绝迟到的旧倒计时正值回读）、取消停止、超时重连以及前后台交接时不另起竞争连接。
-- 完整本地构建链（aapt2、`javac --release 8`、d8、zipalign、apksigner verify）通过，构建在 ASCII 临时副本执行。正式发布 keystore 当前不在本地工程/构建目录中；该临时构建使用开发测试证书，不可覆盖安装到既有正式签名 App，也未复制进正式交付 APK。
-- ADB `devices -l` 当前无在线设备，未安装或真机验证该功能；不得将本地 JVM/构建通过表述为实体灯泡验收通过。
-- 最新未发布测试构建 SHA-256：`f832cd94467475e7e774ee33cc9111d4cfa996e5ab6bfbdd168f86e432e348b3`；临时构建产物/BUILD-INFO/SHA256SUMS 位于 `D:\dsh-data\build\bulb-away-20261224`，未覆盖交付目录中的正式 v1.0.16 APK。
-
 ## 项目源码
 
 完整工程位于同目录 `project`，包含 Android 原生源码、资源、构建脚本、发布工作流和更新器源码。`build/` 仅放本机临时测试代码，不属于交付源码。
@@ -102,24 +93,3 @@
 ## 免责声明
 
 本项目仅用于个人智能家居设备本地控制与学习研究。
-
-## v1.0.18 本地工作副本（连接阶梯：直连 -> 定向扫描 -> 刷新重连，未发布）
-
-- `build.cfg`：versionName `1.0.18` / versionCode `19`。
-- 新增 `ble/ConnectionPolicy.java`：纯 Java 连接阶梯状态机——第 1 次直连预算 `6s`，失败后对单 MAC 定向扫描 `2s`，再以带 GATT 服务缓存刷新的方式重连 `10s`；最坏总耗时与改造前的单次 `18s` 预算一致（`TOTAL_BUDGET_MS` 断言）。
-- `MainActivity` 接入：`connectMac` 改为走阶梯；连接超时、GATT 断开、`onError` 统一经 `advanceLadder` 推进；阶梯内部切换阶段以 `ladderAdvancing` 屏蔽瞬时断开噪声，避免 UI 闪回「已断开」；`onMiotBleReady` 立即清空阶梯。
-- `BleBulbManager` 既有 `startTargetedScan / connectDevice(refreshCache) / refreshGattCache` 被真正调用。
-- JVM 自测（本轮重跑）：`ConnectionPolicySelfTest PASS=23 FAIL=0`、`WidgetPowerSelfTest PASS=6 FAIL=0`、`AwayTimerSelfTest OK`。
-- 本地构建链（`build.ps1`）本轮修复两处 Windows 中文路径问题并把临时镜像放到纯 ASCII 路径：`aapt2 compile` 用 ASCII 资源镜像、`d8` 用 ASCII classes 镜像；`build.ps1` 仍只构建不安装。
-- 本地开发构建产物（**未发布**，开发测试证书）：`ble-bulb-1.0.18.apk`，`185,852` 字节，SHA-256 `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`；开发证书 SHA-256 `7f699358ac8b8b32ee9e9307f9c0fcd896e88100def58bd60045435de9fc247b`（`debug.keystore`，正式发布密钥不在本机，不能覆盖安装已发布的 v1.0.16）。
-- ADB 当前无在线设备（`adb devices -l` 为空、`adb connect <phone-lan-ip>:5555` 失败、mDNS 无服务），本轮**未做真机安装/验收**；请勿把 JVM 自测与本地构建通过表述为实体灯泡实测通过。
-- 交付目录同步文件：`蓝牙灯泡_ble-bulb-1.0.18-dev.apk`（185,852 字节 / `818a31fb9ee130c2f5d85dddddd1f947c47d5318612c1fa2676af70d2aa6f48d`）、`ble-bulb-v1.0.18-dev-source.zip`（170,321 字节 / `65a9a19dc7aa257f8aa28fe6b866af476f8d2935716e493059c82e43512c81a9`）、`SHA256SUMS-v1.0.18-dev.txt`。
-
-## v1.0.19 发布记录（连接提速：阶梯缩短 + 连接后参数收紧）
-
-- GitHub Release：<https://github.com/3206136467a/mijia-ble-bulb/releases/tag/v1.0.19>；Actions：<https://github.com/3206136467a/mijia-ble-bulb/actions/runs/51804872317>（success）。
-- 版本 `1.0.19`（versionCode `20`），正式 CI APK `ble-bulb-1.0.19.apk`，177,660 字节，SHA-256 `467c72b7f1dadb2e1f139c2f58d5454d513c23b510243c0a965363b29329fb45`。
-- 签名证书 SHA-256 `fbb61aefa72fb1e5d3a657e88c377e5de0b34e3273956ea687374f2d65eb765c`，与 v1.0.16 / v1.0.18 正式包相同（v2/v3 校验通过），可直接覆盖安装旧正式版并保留登录态。
-- 连接阶梯：直连 `3.5s` → 定向扫描 `1.2s` → 带 GATT 缓存刷新重连 `7s`，最坏 `11.7s`（原 18s）；`ConnectionSpeedPolicy` 集中管理：YGLC 命令间隙 `400ms -> 160ms`、0x50 登录重试 `300ms -> 160ms`、FlowPacket ACK 重试 `900ms -> 520ms`、MTU 看门狗 `1200ms -> 650ms`、GATT 帧间隙 `12ms -> 8ms`；离家前后台交接重连等待 `5s -> 0.6s`，允许 `OWNER_NONE` 触发自动重连，接管回收后先重置连接状态再立即重连。
-- JVM 自测：`ConnectionPolicySelfTest PASS=23 FAIL=0`、`WidgetPowerSelfTest PASS=6 FAIL=0`、`AwayTimerSelfTest OK`。发布包经 `apksigner verify`（v2/v3）与 `aapt2 dump badging` 核对（versionName 1.0.19 / versionCode 20），dex 含 `ConnectionSpeedPolicy`。
-- ADB 当前无在线设备，本轮未做真机安装与真实连接耗时测量；上述为 JVM 自测与发布构建校验，不代表实体灯泡实测。

@@ -17,8 +17,6 @@ import android.os.IBinder;
 import android.os.Looper;
 
 import com.blebulb.app.R;
-import com.blebulb.app.automation.AwayMonitorService;
-import com.blebulb.app.automation.AwaySettings;
 import com.blebulb.app.ble.BleBulbManager;
 import com.blebulb.app.mesh.Fe95MiotClient;
 import com.blebulb.app.mesh.MiotMeshControl;
@@ -111,23 +109,6 @@ public final class WidgetPowerService extends Service implements BleBulbManager.
         } catch (RuntimeException e) {
             finishBeforeForeground(startId, "无法启动蓝牙前台服务，请重试");
             return START_NOT_STICKY;
-        }
-        if (AwayMonitorService.isRunning()
-                && AwaySettings.enabled(this)
-                && !AwaySettings.cancelling(this)
-                && AwaySettings.OWNER_SERVICE.equals(AwaySettings.owner(this))
-                && AwaySettings.matches(this, mac)) {
-            Intent fwd = new Intent(this, AwayMonitorService.class)
-                    .setAction(AwayMonitorService.ACTION_WIDGET_POWER)
-                    .putExtra(EXTRA_POWER, power);
-            try {
-                if (Build.VERSION.SDK_INT >= 26) startForegroundService(fwd);
-                else startService(fwd);
-                finishWith(power == 1 ? "已交给离家服务执行开灯" : "已交给离家服务执行关灯");
-                return START_NOT_STICKY;
-            } catch (RuntimeException ignore) {
-                // Fallback to direct BLE connection below.
-            }
         }
         ble = new BleBulbManager(this, this);
         ble.setMeshBridge(this);
@@ -456,8 +437,6 @@ public final class WidgetPowerService extends Service implements BleBulbManager.
             finishWith("状态回读失败，请检查灯泡连接");
         }
     }
-
-    @Override public void onMiotBleWriteDispatched(String tag) { }
 
     @Override public void onMiotSpecNotify(byte[] data) { }
 }
